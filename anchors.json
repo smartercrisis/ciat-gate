@@ -1,0 +1,16 @@
+{
+  "anchors": [
+    {
+      "id": "pricing_2026_q4",
+      "scope": ["pricing"],
+      "allowed_fields": ["plan_name", "price_usd", "sso_included"],
+      "text": "Plan B costs 49 USD per month and includes SSO. Pricing valid Q4 2026.",
+      "values": {
+        "plan_name": "Plan B",
+        "price_usd": 49,
+        "sso_included": true
+      },
+      "status": "ACTIVE"
+    }
+  ]
+}
