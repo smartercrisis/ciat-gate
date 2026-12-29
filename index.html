@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CIAT GATE — BROWSER RUNTIME</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@400&family=Cormorant+Garamond:wght@400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css" />
+<script type="module" src="app.js"></script>
+</head>
+<body>
+
+<header class="top-nav">
+  <a class="nav-label" href="https://smartercrisis.github.io/ciat-graph/" target="_blank" rel="noopener">GRAPH</a>
+  <span class="wordmark">CIAT GATE</span>
+  <span class="nav-label right">BROWSER · OFFLINE</span>
+</header>
+
+<main class="container">
+
+  <div class="page-head">
+    <p class="caption">Runtime Enforcement · Browser Edition</p>
+    <h1 class="display-xl">Gate</h1>
+    <p class="lead">Deterministic pre-execution gate. Runs entirely in your browser. Local embeddings, fail-closed, no external LLM calls. Anchors persist in this browser only.</p>
+  </div>
+
+  <!-- 01 ANCHORS -->
+  <section class="band">
+    <h2 class="display-md">01 / Anchors</h2>
+    <div class="grid-2">
+      <div class="form-stack">
+        <h3 class="title-md">Add / Update (JSON or Plain Text)</h3>
+        <textarea id="anchorInput" spellcheck="false" placeholder='JSON:
+{
+  "id": "pricing_2026_q4",
+  "scope": ["pricing"],
+  "allowed_fields": ["price_usd"],
+  "text": "Plan B costs 49 USD per month.",
+  "values": { "price_usd": 49 }
+}
+
+PLAIN TEXT:
+id: pricing_2026_q4
+scope: pricing
+price_usd: 49
+Plan B costs 49 USD per month.'></textarea>
+        <div class="btn-row">
+          <button id="saveAnchorBtn">Save Anchor</button>
+          <button class="secondary" id="exportAnchorsBtn">Export anchors.json</button>
+          <label class="file-btn">
+            Import anchors.json
+            <input type="file" id="importAnchorsFile" accept=".json,application/json" hidden />
+          </label>
+          <span class="status" id="anchorStatus"></span>
+        </div>
+      </div>
+
+      <div class="form-stack">
+        <h3 class="title-md">Upload PDF</h3>
+        <input type="file" id="pdfFile" accept="application/pdf" />
+        <input id="pdfScope" type="text" placeholder="scope (comma separated), e.g. pricing,legal" />
+        <input id="pdfPrefix" type="text" placeholder="id prefix (optional)" />
+        <div class="btn-row">
+          <button id="uploadPdfBtn">Extract PDF → Anchors</button>
+          <span class="status" id="pdfStatus"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-wrap" style="margin-top:32px;">
+      <table>
+        <thead>
+          <tr><th>ID</th><th>Scope</th><th>Fields</th><th>Status</th><th>Text</th><th>Values</th><th>Hash</th><th></th></tr>
+        </thead>
+        <tbody id="anchorTbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 02 GATE TESTER -->
+  <section class="band">
+    <h2 class="display-md">02 / Test the Gate</h2>
+    <div class="grid-2">
+      <div class="form-stack">
+        <h3 class="title-md">Gate Request (JSON)</h3>
+        <textarea id="gateInput" spellcheck="false">{
+  "identity": { "user_id": "u1", "role": "agent", "scope": ["pricing"] },
+  "intent": "draft_reply",
+  "query": "What does Plan B cost?",
+  "payload": { "plan_name": "Plan B", "price_usd": 49, "sso_included": true }
+}</textarea>
+        <div class="btn-row">
+          <button id="runGateBtn">Run Gate</button>
+          <button class="secondary" id="exportLogBtn">Export gate-log.jsonl</button>
+          <span class="status" id="gateStatus"></span>
+        </div>
+      </div>
+
+      <div class="form-stack">
+        <h3 class="title-md">Verdict</h3>
+        <div id="verdictBox" class="verdict-box">No request run yet.</div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <span class="wordmark">CIAT GATE</span>
+  <p>Browser-only · No server · Local embeddings · Fail-closed</p>
+</footer>
+
+</body>
+</html>
