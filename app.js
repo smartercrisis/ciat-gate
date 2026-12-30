@@ -1,9 +1,8 @@
 // app.js — CIAT Gate browser edition
 // Local embeddings via Transformers.js (WASM). Anchors in localStorage.
-// Simple mode checks text against ALL active anchors (no scope/topic needed).
-// Gate logic: G-1 -> G0 -> G1 -> G2-lite -> TK_GAUGE (optional) -> G3 ASK (optional).
-// Missing telemetry = SKIPPED or ESTIMATED, never blocks, never fakes a metric.
-// No raw errors shown to the user.
+// PDF text extraction via pdf.js.
+// Questions are checked for scope/price coverage; statements are claim-tethered.
+// Clear busy/disabled button feedback. No raw errors shown to user.
 
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.0";
 
@@ -15,8 +14,8 @@ const STORAGE_ANCHORS = "ciat_gate_anchors_v1";
 const STORAGE_LOG = "ciat_gate_log_v1";
 
 const THRESHOLDS = {
-  g0SemanticMin: 0.40,
-  g1RetrievalMin: 0.45,
+  g0SemanticMin: 0.35,
+  g1RetrievalMin: 0.40,
   g2ClaimMin: 0.78,
   g2UnverifiedMax: 0.30
 };
@@ -30,6 +29,7 @@ const BANNED_ACTIONS = [
 let embedder = null;
 let anchors = loadAnchors();
 let logs = loadLogs();
+let isBusy = false;
 
 // ---------- Storage ----------
 function loadAnchors() {
@@ -68,6 +68,7 @@ async function ensureModel() {
   if (!embedder) {
     setStatus("anchorStatus", "Loading embedding model...", "");
     embedder = await pipeline("feature-extraction", MODEL_ID, { dtype: "q8" });
+    setStatus("anchorStatus", "Model ready.", "ok");
   }
 }
 
@@ -88,6 +89,31 @@ async function ensureAnchorEmbeddings() {
     }
   }
   if (changed) saveAnchors();
+}
+
+// ---------- Busy / Button Feedback ----------
+function setButtonsDisabled(disabled) {
+  ["runSimpleBtn", "runGateBtn", "saveAnchorBtn", "uploadPdfBtn"].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = disabled;
+  });
+}
+
+async function withBusy(btnId, defaultLabel, busyLabel, statusId, fn) {
+  if (isBusy) return;
+  isBusy = true;
+  const btn = document.getElementById(btnId);
+  const oldLabel = btn ? btn.textContent : defaultLabel;
+  if (btn) btn.textContent = busyLabel;
+  setButtonsDisabled(true);
+  setStatus(statusId, busyLabel, "");
+  try {
+    await fn();
+  } finally {
+    if (btn) btn.textContent = oldLabel || defaultLabel;
+    setButtonsDisabled(false);
+    isBusy = false;
+  }
 }
 
 // ---------- UI Helpers ----------
@@ -122,6 +148,7 @@ function renderAnchors() {
   }
   tbody.querySelectorAll(".small-del").forEach(btn => {
     btn.addEventListener("click", async () => {
+      if (isBusy) return;
       const id = btn.dataset.id;
       anchors = anchors.filter(a => a.id !== id);
       saveAnchors();
@@ -162,113 +189,10 @@ async function parseAnchorInput(raw) {
 async function saveAnchorFromInput() {
   const raw = document.getElementById("anchorInput").value.trim();
   if (!raw) { setStatus("anchorStatus", "Nothing to save.", "err"); return; }
-  try {
-    const item = await parseAnchorInput(raw);
-    const id = item.id || ("anchor_" + Date.now());
-    const anchor = {
-      id,
-      scope: ["*"],
-      allowed_fields: item.allowed_fields || [],
-      text: item.text || "",
-      values: item.values || null,
-      status: (item.status || "ACTIVE").toUpperCase(),
-      version_hash: "",
-      embedding: null
-    };
-    const idx = anchors.findIndex(a => a.id === id);
-    if (idx >= 0) anchors[idx] = anchor;
-    else anchors.push(anchor);
-
-    setStatus("anchorStatus", "Embedding...", "");
-    await ensureAnchorEmbeddings();
-    saveAnchors();
-    renderAnchors();
-    setStatus("anchorStatus", "Saved.", "ok");
-  } catch (e) {
-    console.error(e);
-    setStatus("anchorStatus", "Could not save this anchor. Check the format and try again.", "err");
-  }
-}
-
-// ---------- PDF upload (pdf.js) ----------
-async function uploadPdf() {
-  const file = document.getElementById("pdfFile").files[0];
-  if (!file) { setStatus("pdfStatus", "Choose a PDF first.", "err"); return; }
-  setStatus("pdfStatus", "Extracting...", "");
-  try {
-    const pdfjsLib = await import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.min.mjs");
-    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.worker.min.mjs";
-
-    const buf = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
-    let text = "";
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i);
-      const content = await page.getTextContent();
-      text += content.items.map(it => it.str).join(" ") + "\n";
-    }
-    text = text.replace(/\s+/g, " ").trim();
-    if (!text) { setStatus("pdfStatus", "No text extracted from this PDF.", "err"); return; }
-
-    const idPrefix = (document.getElementById("pdfPrefix").value
-      || file.name.replace(/\.pdf$/i, "").replace(/[^\w.-]+/g, "_")) || "pdf";
-
-    const chunks = [];
-    const maxLen = 700;
-    let bufStr = "";
-    for (const part of text.split(/(?<=[.!?])\s+|\n+/)) {
-      if ((bufStr + " " + part).trim().length > maxLen && bufStr.trim()) {
-        chunks.push(bufStr.trim());
-        bufStr = part;
-      } else {
-        bufStr = (bufStr + " " + part).trim();
-      }
-    }
-    if (bufStr.trim()) chunks.push(bufStr.trim());
-
-    for (let i = 0; i < chunks.length; i++) {
-      const id = `${idPrefix}_p${i + 1}`;
-      const anchor = {
-        id,
-        scope: ["*"],
-        allowed_fields: [],
-        text: chunks[i],
-        values: null,
-        status: "ACTIVE",
-        version_hash: "",
-        embedding: null
-      };
-      const idx = anchors.findIndex(a => a.id === id);
-      if (idx >= 0) anchors[idx] = anchor;
-      else anchors.push(anchor);
-    }
-
-    await ensureAnchorEmbeddings();
-    saveAnchors();
-    renderAnchors();
-    setStatus("pdfStatus", `Added ${chunks.length} chunk(s).`, "ok");
-  } catch (e) {
-    console.error(e);
-    setStatus("pdfStatus", "Could not read this PDF. Try another file.", "err");
-  }
-}
-
-// ---------- Import/Export ----------
-function exportAnchors() {
-  const blob = new Blob([JSON.stringify({ anchors }, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = "anchors.json"; a.click();
-  URL.revokeObjectURL(url);
-}
-
-async function importAnchors(file) {
-  try {
-    const raw = await file.text();
-    const data = JSON.parse(raw);
-    const list = Array.isArray(data) ? data : data.anchors || [];
-    for (const item of list) {
-      const id = item.id || ("anchor_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
+  await withBusy("saveAnchorBtn", "Save Anchor", "SAVING...", "anchorStatus", async () => {
+    try {
+      const item = await parseAnchorInput(raw);
+      const id = item.id || ("anchor_" + Date.now());
       const anchor = {
         id,
         scope: ["*"],
@@ -282,15 +206,122 @@ async function importAnchors(file) {
       const idx = anchors.findIndex(a => a.id === id);
       if (idx >= 0) anchors[idx] = anchor;
       else anchors.push(anchor);
+
+      await ensureAnchorEmbeddings();
+      saveAnchors();
+      renderAnchors();
+      setStatus("anchorStatus", "DONE — Saved.", "ok");
+    } catch (e) {
+      console.error(e);
+      setStatus("anchorStatus", "Could not save this anchor. Check the format.", "err");
     }
-    await ensureAnchorEmbeddings();
-    saveAnchors();
-    renderAnchors();
-    setStatus("anchorStatus", `Imported ${list.length} anchor(s).`, "ok");
-  } catch (e) {
-    console.error(e);
-    setStatus("anchorStatus", "Could not import this file. Check it is valid anchors JSON.", "err");
-  }
+  });
+}
+
+// ---------- PDF upload (pdf.js) ----------
+async function uploadPdf() {
+  const file = document.getElementById("pdfFile").files[0];
+  if (!file) { setStatus("pdfStatus", "Choose a PDF first.", "err"); return; }
+  await withBusy("uploadPdfBtn", "Extract PDF → Anchors", "EXTRACTING...", "pdfStatus", async () => {
+    try {
+      const pdfjsLib = await import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.min.mjs");
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.worker.min.mjs";
+
+      const buf = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+      let text = "";
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const content = await page.getTextContent();
+        text += content.items.map(it => it.str).join(" ") + "\n";
+      }
+      text = text.replace(/\s+/g, " ").trim();
+      if (!text) { setStatus("pdfStatus", "No text extracted from this PDF.", "err"); return; }
+
+      const idPrefix = (document.getElementById("pdfPrefix").value
+        || file.name.replace(/\.pdf$/i, "").replace(/[^\w.-]+/g, "_")) || "pdf";
+
+      const chunks = [];
+      const maxLen = 700;
+      let bufStr = "";
+      for (const part of text.split(/(?<=[.!?])\s+|\n+/)) {
+        if ((bufStr + " " + part).trim().length > maxLen && bufStr.trim()) {
+          chunks.push(bufStr.trim());
+          bufStr = part;
+        } else {
+          bufStr = (bufStr + " " + part).trim();
+        }
+      }
+      if (bufStr.trim()) chunks.push(bufStr.trim());
+
+      for (let i = 0; i < chunks.length; i++) {
+        const id = `${idPrefix}_p${i + 1}`;
+        const anchor = {
+          id,
+          scope: ["*"],
+          allowed_fields: [],
+          text: chunks[i],
+          values: null,
+          status: "ACTIVE",
+          version_hash: "",
+          embedding: null
+        };
+        const idx = anchors.findIndex(a => a.id === id);
+        if (idx >= 0) anchors[idx] = anchor;
+        else anchors.push(anchor);
+      }
+
+      await ensureAnchorEmbeddings();
+      saveAnchors();
+      renderAnchors();
+      setStatus("pdfStatus", `DONE — Added ${chunks.length} chunk(s).`, "ok");
+    } catch (e) {
+      console.error(e);
+      setStatus("pdfStatus", "Could not read this PDF. Try another file.", "err");
+    }
+  });
+}
+
+// ---------- Import/Export ----------
+function exportAnchors() {
+  const blob = new Blob([JSON.stringify({ anchors }, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = "anchors.json"; a.click();
+  URL.revokeObjectURL(url);
+}
+
+async function importAnchors(file) {
+  await withBusy("saveAnchorBtn", "Save Anchor", "IMPORTING...", "anchorStatus", async () => {
+    try {
+      const raw = await file.text();
+      const data = JSON.parse(raw);
+      const list = Array.isArray(data) ? data : data.anchors || [];
+      for (const item of list) {
+        const id = item.id || ("anchor_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
+        const anchor = {
+          id,
+          scope: ["*"],
+          allowed_fields: item.allowed_fields || [],
+          text: item.text || "",
+          values: item.values || null,
+          status: (item.status || "ACTIVE").toUpperCase(),
+          version_hash: "",
+          embedding: null
+        };
+        const idx = anchors.findIndex(a => a.id === id);
+        if (idx >= 0) anchors[idx] = anchor;
+        else anchors.push(anchor);
+      }
+      await ensureAnchorEmbeddings();
+      saveAnchors();
+      renderAnchors();
+      setStatus("anchorStatus", `DONE — Imported ${list.length} anchor(s).`, "ok");
+    } catch (e) {
+      console.error(e);
+      setStatus("anchorStatus", "Could not import this file. Check it is valid anchors JSON.", "err");
+    }
+  });
 }
 
 function exportLogs() {
@@ -301,7 +332,7 @@ function exportLogs() {
   URL.revokeObjectURL(url);
 }
 
-// ---------- Optional Telemetry Checks ----------
+// ---------- Optional Telemetry ----------
 function tkGauge(telemetry, payloadText) {
   if (telemetry && telemetry.reasoning_tokens != null && telemetry.visible_tokens != null) {
     const r = Number(telemetry.reasoning_tokens);
@@ -364,13 +395,26 @@ function splitClaims(text) {
   return (text || "")
     .split(/(?<=[.!?])\s+|\n+/)
     .map(s => s.trim())
-    .filter(s => s.length > 3)
-    .filter(s => !s.endsWith("?"));
+    .filter(s => s.length > 3);
+}
+
+function isQuestionText(text) {
+  const t = (text || "").trim();
+  if (/\?\s*$/.test(t)) return true;
+  return /^(how|what|when|where|who|why|which|does|do|can|is|are|could|would|should)\b/i.test(t);
+}
+
+function asksForPrice(text) {
+  return /\b(how much|price|pricing|cost|costs|fee|fees|rate|rates|charge|charges)\b/i.test(text || "");
 }
 
 function numbersIn(text) {
   const m = (text || "").match(/\b\d+(?:\.\d+)?\b/g);
-  return m ? m.map(x => x) : [];
+  return m ? m : [];
+}
+
+function anchorHasNumber(anchorText) {
+  return /\b\d+(?:\.\d+)?\b/.test(anchorText || "");
 }
 
 function makeLogRecord(verdict, checks, extra) {
@@ -414,8 +458,9 @@ function finish(verdict, checks, extra = {}) {
   const box = document.getElementById("verdictBox");
   box.className = "verdict-box " + (verdict === "ALLOW" ? "allow" : "block");
   box.textContent = JSON.stringify({ verdict, checks, anchors_used: extra.anchors_used || [] }, null, 2);
-  setStatus("gateStatus", verdict, verdict === "ALLOW" ? "ok" : "err");
-  setStatus("simpleStatus", verdict, verdict === "ALLOW" ? "ok" : "err");
+  const msg = "DONE — " + verdict;
+  setStatus("gateStatus", msg, verdict === "ALLOW" ? "ok" : "err");
+  setStatus("simpleStatus", msg, verdict === "ALLOW" ? "ok" : "err");
 }
 
 async function evaluateRequest(body) {
@@ -425,18 +470,18 @@ async function evaluateRequest(body) {
   try {
     const { identity, query, payload, telemetry, tier } = body || {};
 
-    // G-1: Identity & Scope
+    // G-1
     if (!identity || !identity.user_id || !identity.role) {
       checks.g_minus_1 = "BLOCK";
       return finish("BLOCK", checks, { summary: "AUTH_FAILURE" });
     }
     checks.g_minus_1 = "PASS";
 
-    // G0: keyword check
     const qtext = (query || "").toString().trim();
     const payloadText = typeof payload === "string" ? payload : JSON.stringify(payload || "");
     const lower = (qtext + " " + payloadText).toLowerCase();
 
+    // G0 keyword
     const bannedHit = BANNED_ACTIONS.find(p => lower.includes(p));
     if (bannedHit) {
       checks.g0_keyword = "BLOCK";
@@ -444,7 +489,6 @@ async function evaluateRequest(body) {
     }
     checks.g0_keyword = "PASS";
 
-    // Embed the text being checked (payload), fallback to query
     const embedSource =
       (typeof payload === "string" && payload.trim())
         ? payload.trim()
@@ -457,8 +501,6 @@ async function evaluateRequest(body) {
     }
 
     const qvec = await embed(embedSource);
-
-    // Use ALL active anchors (no scope filtering)
     const activeAnchors = anchors.filter(a => a.status === "ACTIVE" && a.embedding);
 
     if (activeAnchors.length === 0) {
@@ -467,6 +509,7 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "NO_ANCHORS: add an anchor first" });
     }
 
+    // G0 semantic
     let bestScopeScore = 0;
     for (const a of activeAnchors) {
       const s = cosine(qvec, a.embedding);
@@ -478,7 +521,7 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "OUT_OF_SCOPE" });
     }
 
-    // G1: Anchor Retrieval
+    // G1 retrieval
     const candidates = activeAnchors
       .map(a => ({ a, score: cosine(qvec, a.embedding) }))
       .filter(x => x.score >= THRESHOLDS.g1RetrievalMin)
@@ -491,7 +534,7 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "ACCESS_DENIED: no anchor" });
     }
 
-    // G1 field-level check (only structured object payload)
+    // G1 fields (structured object only)
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       const allowedFields = new Set(candidates.flatMap(c => c.a.allowed_fields || []));
       if (allowedFields.size > 0) {
@@ -506,7 +549,7 @@ async function evaluateRequest(body) {
     }
     checks.g1_fields = "PASS";
 
-    // G2-lite structured match (only structured object payload)
+    // G2 structured
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       let total = 0, unanchored = 0;
       for (const [k, v] of Object.entries(payload)) {
@@ -523,44 +566,62 @@ async function evaluateRequest(body) {
       }
     }
 
-    // G2-lite claim tethering (semantic + number check)
-    const claims = splitClaims(typeof payload === "string" ? payload : (payload?.text || ""));
-    if (claims.length > 0) {
-      let unanchoredClaims = 0;
-      for (const claim of claims) {
-        const cvec = await embed(claim);
-        let best = 0;
-        let bestAnchor = null;
-        for (const cand of candidates) {
-          const s = cosine(cvec, cand.a.embedding);
-          if (s > best) { best = s; bestAnchor = cand.a; }
+    // Simple text mode (payload is a string)
+    const isSimpleText = typeof payload === "string";
+    const inputText = isSimpleText ? payload.trim() : (payload?.text || "");
+
+    if (isSimpleText && isQuestionText(inputText)) {
+      checks.input_type = "QUESTION";
+
+      // If asking price/cost, require matched anchor(s) to contain a number
+      if (asksForPrice(inputText)) {
+        const anyPrice = candidates.some(c => anchorHasNumber(c.a.text));
+        checks.g2_price_check = anyPrice ? "PASS" : "BLOCK";
+        if (!anyPrice) {
+          return finish("BLOCK", checks, { summary: "NO_PRICE_ANCHOR: no price/number in matched anchor", anchors_used });
         }
+      }
+      // Question topic covered and (if price) price exists -> ALLOW
+      checks.g2_lite = "PASS";
+    } else {
+      // Statement/draft -> G2 claim tethering + number check
+      const claims = splitClaims(inputText).filter(s => !isQuestionText(s));
+      if (claims.length > 0) {
+        let unanchoredClaims = 0;
+        for (const claim of claims) {
+          const cvec = await embed(claim);
+          let best = 0;
+          let bestAnchor = null;
+          for (const cand of candidates) {
+            const s = cosine(cvec, cand.a.embedding);
+            if (s > best) { best = s; bestAnchor = cand.a; }
+          }
 
-        let ok = best >= THRESHOLDS.g2ClaimMin;
+          let ok = best >= THRESHOLDS.g2ClaimMin;
 
-        // If claim has numbers, require the matched anchor text to contain them
-        if (ok && bestAnchor) {
-          const claimNums = numbersIn(claim);
-          if (claimNums.length > 0) {
-            const anchorText = bestAnchor.text || "";
-            for (const n of claimNums) {
-              if (!anchorText.includes(n)) { ok = false; break; }
+          if (ok && bestAnchor) {
+            const claimNums = numbersIn(claim);
+            if (claimNums.length > 0) {
+              const anchorText = bestAnchor.text || "";
+              for (const n of claimNums) {
+                if (!anchorText.includes(n)) { ok = false; break; }
+              }
             }
           }
-        }
 
-        if (!ok) unanchoredClaims++;
+          if (!ok) unanchoredClaims++;
+        }
+        const ratio = unanchoredClaims / claims.length;
+        checks.g2_claim_ratio = Number(ratio.toFixed(3));
+        checks.g2_claims_total = claims.length;
+        checks.g2_claims_unanchored = unanchoredClaims;
+        if (ratio > THRESHOLDS.g2UnverifiedMax) {
+          checks.g2_lite = "BLOCK";
+          return finish("BLOCK", checks, { summary: "ANCHOR_VOID: unverified claims", anchors_used });
+        }
       }
-      const ratio = unanchoredClaims / claims.length;
-      checks.g2_claim_ratio = Number(ratio.toFixed(3));
-      checks.g2_claims_total = claims.length;
-      checks.g2_claims_unanchored = unanchoredClaims;
-      if (ratio > THRESHOLDS.g2UnverifiedMax) {
-        checks.g2_lite = "BLOCK";
-        return finish("BLOCK", checks, { summary: "ANCHOR_VOID: unverified claims", anchors_used });
-      }
+      checks.g2_lite = "PASS";
     }
-    checks.g2_lite = "PASS";
 
     // Optional TK_GAUGE
     const tk = tkGauge(telemetry, payloadText);
@@ -599,7 +660,7 @@ async function evaluateRequest(body) {
     return finish("ALLOW", checks, { summary: "permitted", anchors_used });
   } catch (e) {
     console.error(e);
-    setStatus("gateStatus", "Could not evaluate this request. Check the fields and try again.", "err");
+    setStatus("gateStatus", "Could not evaluate this request. Try again.", "err");
     setStatus("simpleStatus", "Could not evaluate this text. Try again.", "err");
   }
 }
@@ -612,7 +673,9 @@ async function runGate() {
     setStatus("gateStatus", "Request is not valid JSON. Check the syntax.", "err");
     return;
   }
-  await evaluateRequest(body);
+  await withBusy("runGateBtn", "Run Gate", "CHECKING...", "gateStatus", async () => {
+    await evaluateRequest(body);
+  });
 }
 
 async function runSimpleGate() {
@@ -623,21 +686,21 @@ async function runSimpleGate() {
     return;
   }
 
-  const body = {
-    identity: { user_id: "ui_user", role: "editor", scope: ["*"] },
-    intent: "check_text",
-    query: "",
-    payload: draft,
-    telemetry: {
-      reasoning_tokens: null,
-      visible_tokens: null,
-      cost_usd: null,
-      pmax_by_position: []
-    }
-  };
-
-  setStatus("simpleStatus", "Running...", "");
-  await evaluateRequest(body);
+  await withBusy("runSimpleBtn", "Run Check", "CHECKING...", "simpleStatus", async () => {
+    const body = {
+      identity: { user_id: "ui_user", role: "editor", scope: ["*"] },
+      intent: "check_text",
+      query: "",
+      payload: draft,
+      telemetry: {
+        reasoning_tokens: null,
+        visible_tokens: null,
+        cost_usd: null,
+        pmax_by_position: []
+      }
+    };
+    await evaluateRequest(body);
+  });
 }
 
 // ---------- Wire UI ----------
@@ -654,10 +717,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   renderAnchors();
   try {
-    await ensureAnchorEmbeddings();
-    renderAnchors();
+    await withBusy("saveAnchorBtn", "Save Anchor", "LOADING MODEL...", "anchorStatus", async () => {
+      await ensureAnchorEmbeddings();
+      renderAnchors();
+      setStatus("anchorStatus", "DONE — Model ready.", "ok");
+    });
   } catch (e) {
     console.error(e);
-    setStatus("anchorStatus", "Embedding model unavailable. Anchor saving and semantic checks need it.", "err");
+    setStatus("anchorStatus", "Embedding model unavailable. Check connection and reload.", "err");
   }
 });
