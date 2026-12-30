@@ -1,7 +1,8 @@
 // app.js — CIAT Gate browser edition
-// Lazy-loads Transformers.js ONLY when Run Check / Save Anchor is clicked.
-// Page opens immediately, textarea works, keyboard opens.
-// Option 2: topic match allows without a price anchor.
+// Lazy-loads Transformers.js ONLY on click.
+// Hybrid G0/G1 (semantic + keyword), strict keyword tokenization (min len 3).
+// G2: sim>=0.72 OR (sim>=0.40 & kw>=1) OR (sim>=0.20 & kw>=2).
+// Option 2: service topic match allows without a price anchor.
 // Brand spacing normalized ("smarter crisis" == "smartercrisis").
 
 const MODEL_ID = "Xenova/all-MiniLM-L6-v2";
@@ -13,6 +14,7 @@ const THRESHOLDS = {
   g1RetrievalMin: 0.40,
   semanticStrong: 0.72,
   semanticMin: 0.40,
+  keywordMinSim: 0.20,
   g2UnverifiedMax: 0.30
 };
 
@@ -31,7 +33,9 @@ const STOPWORDS = new Set([
   "once","here","there","all","both","each","few","more","most","other","some",
   "such","only","own","same","than","too","very","just","now","app","application",
   "product","products","use","used","using","get","make","know","tell","give",
-  "want","need","ask"
+  "want","need","ask","or","to","in","at","on","of","by","as","it","be","we",
+  "us","our","your","my","his","her","its","they","them","their","he","she",
+  "you","me","if","so","no","yes","up","out","off","per","via","vs","amp"
 ]);
 
 const BRAND_TOKENS = new Set(["smartercrisis", "smarter", "crisis"]);
@@ -42,6 +46,7 @@ const KEYWORD_CANON = {
   consult: "service", consulting: "service", consultant: "service",
   governance: "governance", govern: "governance", compliance: "governance",
   gate: "gate", gates: "gate", runtime: "gate", enforcement: "gate",
+  deterministic: "deterministic", determinism: "deterministic",
   agent: "agent", agents: "agent", ai: "agent"
 };
 
@@ -98,7 +103,7 @@ function tokenize(text) {
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
-    .filter(t => t.length >= 2 && !STOPWORDS.has(t) && !BRAND_TOKENS.has(t));
+    .filter(t => t.length >= 3 && !STOPWORDS.has(t) && !BRAND_TOKENS.has(t));
 }
 
 function stripSuffix(word) {
@@ -133,7 +138,7 @@ function extractNumbers(text) {
   return m ? m.map(x => x.replace(",", ".")) : [];
 }
 
-// ---------- Lazy Model Loading (only on click) ----------
+// ---------- Lazy Model Loading ----------
 async function loadTransformers() {
   if (pipelineFn) return;
   if (!transformersPromise) {
@@ -332,7 +337,7 @@ async function saveAnchorFromInput() {
   }
 }
 
-// ---------- PDF upload (pdf.js) ----------
+// ---------- PDF upload ----------
 async function uploadPdf() {
   const file = document.getElementById("pdfFile").files[0];
   if (!file) { setStatus("pdfStatus", "Choose a PDF first.", "err"); return; }
@@ -518,15 +523,35 @@ function splitClaims(text) {
     .filter(s => s.length > 3);
 }
 
+function isGrounded(sim, kw) {
+  if (sim >= THRESHOLDS.semanticStrong) return true;
+  if (sim >= THRESHOLDS.semanticMin && kw >= 1) return true;
+  if (sim >= THRESHOLDS.keywordMinSim && kw >= 2) return true;
+  return false;
+}
+
 async function checkClaim(claim, activeAnchors) {
   const cleanClaim = normalizeBrand(claim);
   const cvec = await embed(cleanClaim);
 
   let bestScore = -1;
   let bestAnchor = null;
+  let bestKw = 0;
+  let bestGrounded = false;
+
   for (const a of activeAnchors) {
     const s = cosine(cvec, a.embedding);
-    if (s > bestScore) { bestScore = s; bestAnchor = a; }
+    const kw = keywordOverlap(cleanClaim, normalizeBrand(a.text || ""));
+    const grounded = isGrounded(s, kw);
+
+    // Prefer grounded anchor; otherwise highest semantic
+    if (grounded && !bestGrounded) {
+      bestScore = s; bestAnchor = a; bestKw = kw; bestGrounded = true;
+    } else if (bestGrounded && grounded && s > bestScore) {
+      bestScore = s; bestAnchor = a; bestKw = kw;
+    } else if (!bestGrounded && !grounded && s > bestScore) {
+      bestScore = s; bestAnchor = a; bestKw = kw;
+    }
   }
 
   if (!bestAnchor) {
@@ -534,21 +559,11 @@ async function checkClaim(claim, activeAnchors) {
   }
 
   const sim = bestScore;
-  const kw = keywordOverlap(cleanClaim, normalizeBrand(bestAnchor.text || ""));
-
-  let ok = false;
-  let reason = "";
-
-  if (sim >= THRESHOLDS.semanticStrong) {
-    ok = true;
-    reason = `semantic ${sim.toFixed(3)} >= ${THRESHOLDS.semanticStrong}`;
-  } else if (sim >= THRESHOLDS.semanticMin && kw >= 1) {
-    ok = true;
-    reason = `semantic ${sim.toFixed(3)} + keyword overlap (${kw})`;
-  } else {
-    ok = false;
-    reason = `semantic ${sim.toFixed(3)}, keyword overlap ${kw}`;
-  }
+  const kw = bestKw;
+  let ok = isGrounded(sim, kw);
+  let reason = ok
+    ? `semantic ${sim.toFixed(3)}, keyword overlap ${kw}`
+    : `semantic ${sim.toFixed(3)}, keyword overlap ${kw}`;
 
   if (ok) {
     const nums = extractNumbers(cleanClaim);
@@ -666,7 +681,6 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "Empty input" });
     }
 
-    // Make sure saved anchors have embeddings before checking
     if (anchors.some(a => a.status === "ACTIVE" && !a.embedding)) {
       await ensureAnchorEmbeddings();
       saveAnchors();
@@ -682,21 +696,34 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "No anchors saved yet" });
     }
 
-    let bestScopeScore = 0;
+    // G0 hybrid: semantic OR keyword overlap
+    let bestScore = 0;
+    let bestKw = 0;
+    let g0Pass = false;
     for (const a of activeAnchors) {
       const s = cosine(qvec, a.embedding);
-      if (s > bestScopeScore) bestScopeScore = s;
+      const kw = keywordOverlap(embedSource, normalizeBrand(a.text || ""));
+      if (s > bestScore) bestScore = s;
+      if (kw > bestKw) bestKw = kw;
+      if (s >= THRESHOLDS.g0SemanticMin || kw >= 2 || (s >= 0.20 && kw >= 1)) {
+        g0Pass = true;
+      }
     }
-    checks.g0_semantic = bestScopeScore >= THRESHOLDS.g0SemanticMin ? "PASS" : "BLOCK";
-    checks.g0_semantic_score = Number(bestScopeScore.toFixed(3));
+    checks.g0_semantic = g0Pass ? "PASS" : "BLOCK";
+    checks.g0_semantic_score = Number(bestScore.toFixed(3));
     if (checks.g0_semantic === "BLOCK") {
       return finish("BLOCK", checks, { summary: `Out of scope (semantic ${checks.g0_semantic_score})` });
     }
 
+    // G1 hybrid retrieval
     const candidates = activeAnchors
-      .map(a => ({ a, score: cosine(qvec, a.embedding) }))
-      .filter(x => x.score >= THRESHOLDS.g1RetrievalMin)
-      .sort((x, y) => y.score - x.score)
+      .map(a => {
+        const s = cosine(qvec, a.embedding);
+        const kw = keywordOverlap(embedSource, normalizeBrand(a.text || ""));
+        return { a, score: s, kw };
+      })
+      .filter(x => x.score >= THRESHOLDS.g1RetrievalMin || x.kw >= 2 || (x.score >= 0.20 && x.kw >= 1))
+      .sort((x, y) => (y.score + y.kw * 0.05) - (x.score + x.kw * 0.05))
       .slice(0, 5);
 
     checks.g1_retrieval = candidates.length > 0 ? "PASS" : "BLOCK";
