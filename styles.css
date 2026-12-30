@@ -145,21 +145,6 @@ textarea {
 textarea::placeholder, input::placeholder { color: var(--muted-soft); }
 textarea:focus, input[type="text"]:focus { border-bottom-color: var(--ink); }
 
-.select-input {
-  width: 100%;
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 14px;
-  border: none;
-  border-bottom: 1px solid var(--hairline-strong);
-  padding: 12px 0;
-  outline: none;
-  border-radius: 0;
-}
-.select-input:focus { border-bottom-color: var(--ink); }
-.select-input option { background: #111111; color: #ffffff; }
-
 input[type="file"] {
   width: 100%;
   font-family: var(--font-mono);
@@ -199,20 +184,43 @@ button, .file-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
 }
-button:hover, .file-btn:hover {
+
+/* Only invert on real mouse hover, not sticky mobile tap */
+@media (hover: hover) {
+  button:hover:not(:disabled), .file-btn:hover {
+    background: var(--ink);
+    color: var(--canvas);
+  }
+  button.secondary:hover:not(:disabled), .file-btn.secondary:hover {
+    border-color: var(--ink);
+    background: transparent;
+    color: var(--ink);
+  }
+}
+
+/* Clear tap/press feedback */
+button:active:not(:disabled), .file-btn:active {
   background: var(--ink);
   color: var(--canvas);
+  transform: scale(0.98);
 }
+
+/* Clear loading/disabled state */
+button:disabled {
+  opacity: 0.35;
+  cursor: wait;
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--hairline-strong);
+  transform: none;
+}
+
 button.secondary, .file-btn.secondary {
   border-color: var(--hairline-strong);
   color: var(--muted);
-}
-button.secondary:hover, .file-btn.secondary:hover {
-  border-color: var(--ink);
-  background: transparent;
-  color: var(--ink);
 }
 
 .form-stack {
@@ -245,7 +253,7 @@ button.secondary:hover, .file-btn.secondary:hover {
 }
 table {
   width: 100%;
-  min-width: 820px;
+  min-width: 1100px;
   border-collapse: collapse;
   font-family: var(--font-serif);
   font-size: 14px;
@@ -284,9 +292,10 @@ td pre {
   line-height: 1.4;
   color: var(--muted);
   white-space: pre-wrap;
-  word-break: break-word;
-  min-width: 180px;
-  max-width: 260px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  min-width: 280px;
+  max-width: 420px;
 }
 code {
   font-family: var(--font-mono);
@@ -294,8 +303,8 @@ code {
   color: var(--link);
   word-break: break-all;
   display: inline-block;
-  min-width: 140px;
-  max-width: 180px;
+  min-width: 160px;
+  max-width: 200px;
 }
 .pill-status {
   font-family: var(--font-mono);
@@ -327,6 +336,7 @@ code {
   white-space: pre-wrap;
   word-break: break-word;
   min-height: 160px;
+  transition: border-color 0.2s ease, color 0.2s ease;
 }
 .verdict-box.allow {
   border-color: var(--success);
