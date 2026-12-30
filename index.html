@@ -23,29 +23,50 @@
   <div class="page-head">
     <p class="caption">Runtime Enforcement · Browser Edition</p>
     <h1 class="display-xl">Gate</h1>
-    <p class="lead">Deterministic pre-execution gate. Runs entirely in your browser. Local embeddings, fail-closed on gate violations, no external LLM calls. Anchors persist in this browser only.</p>
+    <p class="lead">Paste any text to check it against your verified anchors. Runs entirely in your browser. No server, no external calls.</p>
   </div>
 
-  <!-- 01 ANCHORS -->
+  <!-- 01 CHECK TEXT (simple, no scope/topic) -->
   <section class="band">
-    <h2 class="display-md">01 / Anchors</h2>
+    <h2 class="display-md">01 / Check Text</h2>
+    <div class="grid-2">
+      <div class="form-stack">
+        <h3 class="title-md">Text to Check</h3>
+        <textarea id="simpleDraft" spellcheck="false" placeholder="Paste the caption, email, or draft text here. Every sentence is checked against your anchors."></textarea>
+        <div class="btn-row">
+          <button id="runSimpleBtn">Run Check</button>
+          <span class="status" id="simpleStatus"></span>
+        </div>
+      </div>
+
+      <div class="form-stack">
+        <h3 class="title-md">Verdict</h3>
+        <div id="verdictBox" class="verdict-box">No request run yet.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 ANCHORS -->
+  <section class="band">
+    <h2 class="display-md">02 / Anchors</h2>
+    <p class="lead" style="font-size:14px;color:var(--muted);margin-bottom:24px;">
+      Add your brand rules, product facts, or source documents. Accepts JSON, plain text, or PDF.
+    </p>
+
     <div class="grid-2">
       <div class="form-stack">
         <h3 class="title-md">Add / Update (JSON or Plain Text)</h3>
         <textarea id="anchorInput" spellcheck="false" placeholder='JSON:
 {
   "id": "pricing_2026_q4",
-  "scope": ["pricing"],
-  "allowed_fields": ["price_usd"],
-  "text": "Plan B costs 49 USD per month.",
+  "text": "Plan B costs 49 USD per month and includes SSO.",
   "values": { "price_usd": 49 }
 }
 
 PLAIN TEXT:
 id: pricing_2026_q4
-scope: pricing
 price_usd: 49
-Plan B costs 49 USD per month.'></textarea>
+Plan B costs 49 USD per month and includes SSO.'></textarea>
         <div class="btn-row">
           <button id="saveAnchorBtn">Save Anchor</button>
           <button class="secondary" id="exportAnchorsBtn">Export anchors.json</button>
@@ -60,7 +81,6 @@ Plan B costs 49 USD per month.'></textarea>
       <div class="form-stack">
         <h3 class="title-md">Upload PDF</h3>
         <input type="file" id="pdfFile" accept="application/pdf" />
-        <input id="pdfScope" type="text" placeholder="scope (comma separated), e.g. pricing,legal" />
         <input id="pdfPrefix" type="text" placeholder="id prefix (optional)" />
         <div class="btn-row">
           <button id="uploadPdfBtn">Extract PDF → Anchors</button>
@@ -72,43 +92,10 @@ Plan B costs 49 USD per month.'></textarea>
     <div class="table-wrap" style="margin-top:32px;">
       <table>
         <thead>
-          <tr><th>ID</th><th>Scope</th><th>Fields</th><th>Status</th><th>Text</th><th>Values</th><th>Hash</th><th></th></tr>
+          <tr><th>ID</th><th>Status</th><th>Text</th><th>Values</th><th>Hash</th><th></th></tr>
         </thead>
         <tbody id="anchorTbody"></tbody>
       </table>
-    </div>
-  </section>
-
-  <!-- 02 SIMPLE MODE -->
-  <section class="band">
-    <h2 class="display-md">02 / Check Text (Simple)</h2>
-    <p class="lead" style="font-size:14px;color:var(--muted);margin-bottom:24px;">
-      For brand consistency or checking a draft. No JSON needed. Add your brand rules or product facts as Anchors in section 01 first.
-    </p>
-
-    <div class="grid-2">
-      <div class="form-stack">
-        <h3 class="title-md">Scope</h3>
-        <select id="simpleScope" class="select-input">
-          <option value="general">general</option>
-        </select>
-
-        <h3 class="title-md">Topic / Question</h3>
-        <input id="simpleQuery" type="text" placeholder="e.g. Check this caption for pricing accuracy" />
-
-        <h3 class="title-md">Draft / Text to Check</h3>
-        <textarea id="simpleDraft" spellcheck="false" placeholder="Paste the caption, email, or draft text here. Each sentence is checked against your anchors."></textarea>
-
-        <div class="btn-row">
-          <button id="runSimpleBtn">Run Check</button>
-          <span class="status" id="simpleStatus"></span>
-        </div>
-      </div>
-
-      <div class="form-stack">
-        <h3 class="title-md">Verdict</h3>
-        <div id="verdictBox" class="verdict-box">No request run yet.</div>
-      </div>
     </div>
   </section>
 
@@ -135,9 +122,6 @@ Plan B costs 49 USD per month.'></textarea>
     "pmax_by_position": []
   }
 }</textarea>
-        <p class="lead" style="font-size:14px;color:var(--muted-soft);margin:0;">
-          Telemetry is optional. Leave null to skip token/distribution checks — the rest of the gate still runs. If you only provide a payload, TK shows an honest size estimate (no fake ratio).
-        </p>
         <div class="btn-row">
           <button id="runGateBtn">Run Gate</button>
           <button class="secondary" id="exportLogBtn">Export gate-log.jsonl</button>
