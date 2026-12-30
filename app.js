@@ -1,10 +1,11 @@
-// app.js — CIAT Gate browser edition (v12)
-// Calibration modes:
-//   BROAD  = topic match (semantic + 1-2 keywords), good for long text / questions
-//   STRICT = full keyword coverage + number verification, good for factual claims
-// Auto re-embeds old anchors (EMBED_VERSION bump).
-// Lazy-loads Transformers.js only on click.
+// app.js — CIAT Gate browser edition (v22)
+// Calibration modes restored:
+//   BROAD  = topic match (semantic + 1-2 keywords)
+//   STRICT = full keyword coverage + number verification
+// Buttons fixed: explicit active class + aria-pressed + visible mode label.
+// Lazy-loads Transformers.js only on click. Auto re-embeds old anchors.
 
+const VERSION_TAG = "v22";
 const MODEL_ID = "Xenova/all-MiniLM-L6-v2";
 const EMBED_VERSION = "v2";
 const STORAGE_ANCHORS = "ciat_gate_anchors_v1";
@@ -76,11 +77,15 @@ function saveLogs() {
   localStorage.setItem(STORAGE_LOG, JSON.stringify(logs));
 }
 function loadMode() {
-  const m = localStorage.getItem(STORAGE_MODE);
-  return m === "strict" ? "strict" : "broad";
+  try {
+    const m = localStorage.getItem(STORAGE_MODE);
+    return m === "strict" ? "strict" : "broad";
+  } catch {
+    return "broad";
+  }
 }
 function saveMode() {
-  localStorage.setItem(STORAGE_MODE, matchMode);
+  try { localStorage.setItem(STORAGE_MODE, matchMode); } catch {}
 }
 
 // ---------- Utils ----------
@@ -230,8 +235,15 @@ function escapeHtml(s) {
 function updateModeButtons() {
   const broad = document.getElementById("modeBroadBtn");
   const strict = document.getElementById("modeStrictBtn");
-  if (broad) broad.classList.toggle("active", matchMode === "broad");
-  if (strict) strict.classList.toggle("active", matchMode === "strict");
+  if (broad) {
+    broad.classList.toggle("active", matchMode === "broad");
+    broad.setAttribute("aria-pressed", matchMode === "broad" ? "true" : "false");
+  }
+  if (strict) {
+    strict.classList.toggle("active", matchMode === "strict");
+    strict.setAttribute("aria-pressed", matchMode === "strict" ? "true" : "false");
+  }
+  setStatus("modeStatus", "MODE: " + matchMode.toUpperCase(), "ok");
 }
 
 const ACTION_BUTTONS = ["runSimpleBtn", "runGateBtn", "saveAnchorBtn", "uploadPdfBtn"];
@@ -728,17 +740,8 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "Empty input" });
     }
 
-    // Ensure anchors are embedded with current EMBED_VERSION
-    if (anchors.some(a => a.status === "ACTIVE" && !a.embedding)) {
-      setStatus("simpleStatus", "EMBEDDING ANCHORS...", "");
-      setStatus("gateStatus", "EMBEDDING ANCHORS...", "");
-      await ensureAnchorEmbeddings();
-      saveAnchors();
-      renderAnchors();
-    } else {
-      const changed = await ensureAnchorEmbeddings();
-      if (changed) renderAnchors();
-    }
+    const changed = await ensureAnchorEmbeddings();
+    if (changed) renderAnchors();
 
     const qvec = await embed(embedSource);
     const activeAnchors = anchors.filter(a => a.status === "ACTIVE" && a.embedding);
@@ -749,7 +752,6 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "No anchors saved yet" });
     }
 
-    // G0 hybrid: semantic OR at least 1 keyword match
     let bestScore = 0;
     let g0Pass = false;
     for (const a of activeAnchors) {
@@ -764,7 +766,6 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: `Out of scope (semantic ${checks.g0_semantic_score}, no keyword match)` });
     }
 
-    // G1 hybrid
     const candidates = activeAnchors
       .map(a => {
         const s = cosine(qvec, a.embedding);
@@ -931,6 +932,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   updateModeButtons();
   renderAnchors();
-  setStatus("simpleStatus", "READY", "ok");
-  setStatus("anchorStatus", "READY", "ok");
+  setStatus("simpleStatus", `READY ${VERSION_TAG}`, "ok");
+  setStatus("anchorStatus", `READY ${VERSION_TAG}`, "ok");
 });
