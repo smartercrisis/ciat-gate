@@ -1,9 +1,8 @@
 // app.js — CIAT Gate browser edition
-// Dynamic Transformers.js import (UI works even if model/CDN is slow).
-// Anchors save and render immediately without waiting for embeddings.
+// Lazy-loads Transformers.js ONLY when Run Check / Save Anchor is clicked.
+// Page opens immediately, textarea works, keyboard opens.
 // Option 2: topic match allows without a price anchor.
 // Brand spacing normalized ("smarter crisis" == "smartercrisis").
-// Clear busy/done button states. No raw errors shown to user.
 
 const MODEL_ID = "Xenova/all-MiniLM-L6-v2";
 const STORAGE_ANCHORS = "ciat_gate_anchors_v1";
@@ -134,7 +133,7 @@ function extractNumbers(text) {
   return m ? m.map(x => x.replace(",", ".")) : [];
 }
 
-// ---------- Model Loading ----------
+// ---------- Lazy Model Loading (only on click) ----------
 async function loadTransformers() {
   if (pipelineFn) return;
   if (!transformersPromise) {
@@ -154,10 +153,8 @@ async function ensureModel() {
     return;
   }
   modelLoadingPromise = (async () => {
-    setStatus("anchorStatus", "LOADING MODEL...", "");
     await loadTransformers();
     embedder = await pipelineFn("feature-extraction", MODEL_ID, { dtype: "q8" });
-    setStatus("anchorStatus", "DONE — Model ready.", "ok");
   })();
   try {
     await modelLoadingPromise;
@@ -314,22 +311,21 @@ async function saveAnchorFromInput() {
     if (idx >= 0) anchors[idx] = anchor;
     else anchors.push(anchor);
 
-    // Save + render immediately — do not wait for model/embeddings
     saveAnchors();
     renderAnchors();
-    setStatus("anchorStatus", "DONE — Saved. Embedding...", "ok");
+    setStatus("anchorStatus", "DONE — Saved. Loading model to embed...", "ok");
 
-    // Compute embeddings in background; update status when ready
-    ensureAnchorEmbeddings()
-      .then(() => {
+    withBusy("saveAnchorBtn", "EMBEDDING...", "anchorStatus", async () => {
+      try {
+        await ensureAnchorEmbeddings();
         saveAnchors();
         renderAnchors();
         setStatus("anchorStatus", "DONE — Saved & embedded.", "ok");
-      })
-      .catch((e) => {
+      } catch (e) {
         console.error(e);
-        setStatus("anchorStatus", "Saved (embedding pending — model unavailable).", "ok");
-      });
+        setStatus("anchorStatus", "Saved (embedding failed — check connection).", "err");
+      }
+    });
   } catch (e) {
     console.error(e);
     setStatus("anchorStatus", "Could not save anchor. Check format.", "err");
@@ -393,16 +389,10 @@ async function uploadPdf() {
       renderAnchors();
       setStatus("pdfStatus", `DONE — Added ${chunks.length} chunk(s). Embedding...`, "ok");
 
-      ensureAnchorEmbeddings()
-        .then(() => {
-          saveAnchors();
-          renderAnchors();
-          setStatus("pdfStatus", `DONE — Added & embedded ${chunks.length} chunk(s).`, "ok");
-        })
-        .catch((e) => {
-          console.error(e);
-          setStatus("pdfStatus", `Added ${chunks.length} chunk(s) (embedding pending).`, "ok");
-        });
+      await ensureAnchorEmbeddings();
+      saveAnchors();
+      renderAnchors();
+      setStatus("pdfStatus", `DONE — Added & embedded ${chunks.length} chunk(s).`, "ok");
     } catch (e) {
       console.error(e);
       setStatus("pdfStatus", "Could not read this PDF. Try another file.", "err");
@@ -444,16 +434,10 @@ async function importAnchors(file) {
     renderAnchors();
     setStatus("anchorStatus", `DONE — Imported ${list.length} anchor(s). Embedding...`, "ok");
 
-    ensureAnchorEmbeddings()
-      .then(() => {
-        saveAnchors();
-        renderAnchors();
-        setStatus("anchorStatus", `DONE — Imported & embedded ${list.length} anchor(s).`, "ok");
-      })
-      .catch((e) => {
-        console.error(e);
-        setStatus("anchorStatus", `Imported ${list.length} anchor(s) (embedding pending).`, "ok");
-      });
+    await ensureAnchorEmbeddings();
+    saveAnchors();
+    renderAnchors();
+    setStatus("anchorStatus", `DONE — Imported & embedded ${list.length} anchor(s).`, "ok");
   } catch (e) {
     console.error(e);
     setStatus("anchorStatus", "Could not import file. Check anchors JSON.", "err");
@@ -682,13 +666,20 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "Empty input" });
     }
 
+    // Make sure saved anchors have embeddings before checking
+    if (anchors.some(a => a.status === "ACTIVE" && !a.embedding)) {
+      await ensureAnchorEmbeddings();
+      saveAnchors();
+      renderAnchors();
+    }
+
     const qvec = await embed(embedSource);
     const activeAnchors = anchors.filter(a => a.status === "ACTIVE" && a.embedding);
 
     if (activeAnchors.length === 0) {
       checks.g0_semantic = "BLOCK";
       checks.g0_semantic_score = 0;
-      return finish("BLOCK", checks, { summary: "No embedded anchors yet. Save an anchor and wait for embedding." });
+      return finish("BLOCK", checks, { summary: "No anchors saved yet" });
     }
 
     let bestScopeScore = 0;
@@ -799,7 +790,7 @@ async function evaluateRequest(body) {
     return finish("ALLOW", checks, { summary: "Grounded in active anchors", details, anchors_used });
   } catch (e) {
     console.error(e);
-    const msg = "Could not evaluate. Check connection/model and try again.";
+    const msg = "Could not evaluate. Check connection and try again.";
     setStatus("gateStatus", msg, "err");
     setStatus("simpleStatus", msg, "err");
   }
@@ -851,20 +842,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("runGateBtn")?.addEventListener("click", runGate);
   document.getElementById("exportLogBtn")?.addEventListener("click", exportLogs);
 
-  // Render existing anchors immediately — do not wait for model
   renderAnchors();
   setStatus("simpleStatus", "READY", "ok");
-
-  // Load model in background without locking buttons
-  ensureModel()
-    .then(async () => {
-      await ensureAnchorEmbeddings();
-      saveAnchors();
-      renderAnchors();
-      setStatus("anchorStatus", "DONE — Model ready.", "ok");
-    })
-    .catch((e) => {
-      console.error(e);
-      setStatus("anchorStatus", "Model unavailable (check connection).", "err");
-    });
+  setStatus("anchorStatus", "READY", "ok");
 });
