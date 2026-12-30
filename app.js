@@ -1,9 +1,8 @@
 // app.js — CIAT Gate browser edition
 // Lazy-loads Transformers.js ONLY on click.
-// Hybrid G0/G1 (semantic + keyword), strict keyword tokenization (min len 3).
-// G2: sim>=0.72 OR (sim>=0.40 & kw>=1) OR (sim>=0.20 & kw>=2).
-// Option 2: service topic match allows without a price anchor.
+// Strict coverage check: every meaningful word must be covered by the anchor.
 // Brand spacing normalized ("smarter crisis" == "smartercrisis").
+// Option 2: service/topic questions with only topic words (no unanchored extra words) ALLOW without a price anchor.
 
 const MODEL_ID = "Xenova/all-MiniLM-L6-v2";
 const STORAGE_ANCHORS = "ciat_gate_anchors_v1";
@@ -13,8 +12,6 @@ const THRESHOLDS = {
   g0SemanticMin: 0.30,
   g1RetrievalMin: 0.40,
   semanticStrong: 0.72,
-  semanticMin: 0.40,
-  keywordMinSim: 0.20,
   g2UnverifiedMax: 0.30
 };
 
@@ -35,7 +32,10 @@ const STOPWORDS = new Set([
   "product","products","use","used","using","get","make","know","tell","give",
   "want","need","ask","or","to","in","at","on","of","by","as","it","be","we",
   "us","our","your","my","his","her","its","they","them","their","he","she",
-  "you","me","if","so","no","yes","up","out","off","per","via","vs","amp"
+  "you","me","if","so","no","yes","up","out","off","per","via","vs","amp",
+  "current","essential","important","necessary","mandatory","required","really",
+  "very","good","great","top","new","latest","recent","last","best","class",
+  "kind","type","sort","thing","things","some","something","anything"
 ]);
 
 const BRAND_TOKENS = new Set(["smartercrisis", "smarter", "crisis"]);
@@ -43,7 +43,7 @@ const BRAND_TOKENS = new Set(["smartercrisis", "smarter", "crisis"]);
 const KEYWORD_CANON = {
   offer: "service", offers: "service", provide: "service", provides: "service",
   provided: "service", providing: "service", service: "service", services: "service",
-  consult: "service", consulting: "service", consultant: "service",
+  consult: "service", consulting: "service", consultant: "service", consultants: "service",
   governance: "governance", govern: "governance", compliance: "governance",
   gate: "gate", gates: "gate", runtime: "gate", enforcement: "gate",
   deterministic: "deterministic", determinism: "deterministic",
@@ -81,6 +81,13 @@ function normalizeBrand(text) {
   return String(text || "").replace(/smarter\s+crisis/gi, "smartercrisis");
 }
 
+function stripBrandForEmbedding(text) {
+  // Reduce brand-name bias in cosine similarity so "smarter crisis" alone doesn't inflate unrelated sentences
+  return normalizeBrand(text)
+    .replace(/\bsmartercrisis\b/gi, "thecompany")
+    .trim();
+}
+
 async function sha256(text) {
   const enc = new TextEncoder().encode(text);
   const buf = await crypto.subtle.digest("SHA-256", enc);
@@ -110,10 +117,14 @@ function stripSuffix(word) {
   return word.replace(/(ing|ed|es|s)$/, "");
 }
 
+function canonical(word) {
+  return KEYWORD_CANON[word] || word;
+}
+
 function tokensMatch(a, b) {
   if (a === b) return true;
-  const ca = KEYWORD_CANON[a] || a;
-  const cb = KEYWORD_CANON[b] || b;
+  const ca = canonical(a);
+  const cb = canonical(b);
   if (ca === cb) return true;
   const sa = stripSuffix(a), sb = stripSuffix(b);
   if (sa.length >= 3 && sa === sb) return true;
@@ -121,15 +132,21 @@ function tokensMatch(a, b) {
   return false;
 }
 
-function keywordOverlap(claimText, anchorText) {
+function tokenCoverage(claimText, anchorText) {
   const c = [...new Set(tokenize(claimText))];
   const a = tokenize(anchorText);
-  if (c.length === 0 || a.length === 0) return 0;
+  if (c.length === 0) return { total: 0, matched: 0, unmatched: [], ratio: 1 };
+  const unmatched = [];
   let matched = 0;
   for (const ct of c) {
     if (a.some(at => tokensMatch(ct, at))) matched++;
+    else unmatched.push(ct);
   }
-  return matched;
+  return { total: c.length, matched, unmatched, ratio: matched / c.length };
+}
+
+function keywordOverlap(claimText, anchorText) {
+  return tokenCoverage(claimText, anchorText).matched;
 }
 
 function extractNumbers(text) {
@@ -170,7 +187,7 @@ async function ensureModel() {
 
 async function embed(text) {
   await ensureModel();
-  const clean = normalizeBrand(text);
+  const clean = stripBrandForEmbedding(text);
   const out = await embedder(clean, { pooling: "mean", normalize: true });
   return Array.from(out.data);
 }
@@ -523,58 +540,53 @@ function splitClaims(text) {
     .filter(s => s.length > 3);
 }
 
-function isGrounded(sim, kw) {
-  if (sim >= THRESHOLDS.semanticStrong) return true;
-  if (sim >= THRESHOLDS.semanticMin && kw >= 1) return true;
-  if (sim >= THRESHOLDS.keywordMinSim && kw >= 2) return true;
-  return false;
-}
-
 async function checkClaim(claim, activeAnchors) {
   const cleanClaim = normalizeBrand(claim);
   const cvec = await embed(cleanClaim);
 
-  let bestScore = -1;
-  let bestAnchor = null;
-  let bestKw = 0;
-  let bestGrounded = false;
-
+  let best = null;
   for (const a of activeAnchors) {
     const s = cosine(cvec, a.embedding);
-    const kw = keywordOverlap(cleanClaim, normalizeBrand(a.text || ""));
-    const grounded = isGrounded(s, kw);
-
-    // Prefer grounded anchor; otherwise highest semantic
-    if (grounded && !bestGrounded) {
-      bestScore = s; bestAnchor = a; bestKw = kw; bestGrounded = true;
-    } else if (bestGrounded && grounded && s > bestScore) {
-      bestScore = s; bestAnchor = a; bestKw = kw;
-    } else if (!bestGrounded && !grounded && s > bestScore) {
-      bestScore = s; bestAnchor = a; bestKw = kw;
+    const cov = tokenCoverage(cleanClaim, normalizeBrand(a.text || ""));
+    const score = s + cov.ratio * 0.5;
+    if (!best || score > best.score) {
+      best = { a, sim: s, cov, score };
     }
   }
 
-  if (!bestAnchor) {
-    return { claim, ok: false, score: 0, keyword_overlap: 0, anchor: null, reason: "no anchors" };
+  if (!best) {
+    return {
+      claim, ok: false, score: 0, keyword_overlap: 0, keyword_coverage: 0,
+      unmatched: [], anchor: null, reason: "no anchors"
+    };
   }
 
-  const sim = bestScore;
-  const kw = bestKw;
-  let ok = isGrounded(sim, kw);
-  let reason = ok
-    ? `semantic ${sim.toFixed(3)}, keyword overlap ${kw}`
-    : `semantic ${sim.toFixed(3)}, keyword overlap ${kw}`;
+  const sim = best.sim;
+  const cov = best.cov;
+  let ok = false;
+  let reason = "";
+
+  if (cov.total === 0) {
+    ok = sim >= THRESHOLDS.semanticStrong;
+    reason = `no content keywords; semantic ${sim.toFixed(3)}`;
+  } else if (cov.unmatched.length === 0) {
+    ok = true;
+    reason = `all ${cov.total} keywords matched (${cov.matched}/${cov.total}), semantic ${sim.toFixed(3)}`;
+  } else {
+    ok = false;
+    reason = `unmatched keywords: ${cov.unmatched.join(", ")} (semantic ${sim.toFixed(3)})`;
+  }
 
   if (ok) {
     const nums = extractNumbers(cleanClaim);
     if (nums.length > 0) {
       const blob = normalizeBrand(
-        (bestAnchor.text || "") + " " + JSON.stringify(bestAnchor.values || {})
+        (best.a.text || "") + " " + JSON.stringify(best.a.values || {})
       );
       for (const n of nums) {
         if (!blob.includes(n)) {
           ok = false;
-          reason = `number ${n} not found in anchor ${bestAnchor.id}`;
+          reason = `number ${n} not found in anchor ${best.a.id}`;
           break;
         }
       }
@@ -585,8 +597,10 @@ async function checkClaim(claim, activeAnchors) {
     claim,
     ok,
     score: Number(sim.toFixed(3)),
-    keyword_overlap: kw,
-    anchor: bestAnchor.id,
+    keyword_overlap: cov.matched,
+    keyword_coverage: Number(cov.ratio.toFixed(2)),
+    unmatched: cov.unmatched,
+    anchor: best.a.id,
     reason
   };
 }
@@ -696,34 +710,32 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "No anchors saved yet" });
     }
 
-    // G0 hybrid: semantic OR keyword overlap
+    // G0 hybrid: semantic OR at least 1 keyword match
     let bestScore = 0;
-    let bestKw = 0;
+    let bestCov = { matched: 0 };
     let g0Pass = false;
     for (const a of activeAnchors) {
       const s = cosine(qvec, a.embedding);
-      const kw = keywordOverlap(embedSource, normalizeBrand(a.text || ""));
+      const cov = tokenCoverage(embedSource, normalizeBrand(a.text || ""));
       if (s > bestScore) bestScore = s;
-      if (kw > bestKw) bestKw = kw;
-      if (s >= THRESHOLDS.g0SemanticMin || kw >= 2 || (s >= 0.20 && kw >= 1)) {
-        g0Pass = true;
-      }
+      if (cov.matched > bestCov.matched) bestCov = cov;
+      if (s >= THRESHOLDS.g0SemanticMin || cov.matched >= 1) g0Pass = true;
     }
     checks.g0_semantic = g0Pass ? "PASS" : "BLOCK";
     checks.g0_semantic_score = Number(bestScore.toFixed(3));
     if (checks.g0_semantic === "BLOCK") {
-      return finish("BLOCK", checks, { summary: `Out of scope (semantic ${checks.g0_semantic_score})` });
+      return finish("BLOCK", checks, { summary: `Out of scope (semantic ${checks.g0_semantic_score}, no keyword match)` });
     }
 
-    // G1 hybrid retrieval
+    // G1 hybrid
     const candidates = activeAnchors
       .map(a => {
         const s = cosine(qvec, a.embedding);
-        const kw = keywordOverlap(embedSource, normalizeBrand(a.text || ""));
-        return { a, score: s, kw };
+        const cov = tokenCoverage(embedSource, normalizeBrand(a.text || ""));
+        return { a, score: s, cov };
       })
-      .filter(x => x.score >= THRESHOLDS.g1RetrievalMin || x.kw >= 2 || (x.score >= 0.20 && x.kw >= 1))
-      .sort((x, y) => (y.score + y.kw * 0.05) - (x.score + x.kw * 0.05))
+      .filter(x => x.score >= THRESHOLDS.g1RetrievalMin || x.cov.matched >= 1)
+      .sort((x, y) => (y.cov.ratio + y.score) - (x.cov.ratio + x.score))
       .slice(0, 5);
 
     checks.g1_retrieval = candidates.length > 0 ? "PASS" : "BLOCK";
