@@ -8,7 +8,12 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@400&family=Cormorant+Garamond:wght@400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css" />
-<script type="module" src="app.js"></script>
+<style>
+  .mode-row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
+  .mode-btn { padding: 10px 20px; font-size: 11px; min-height: 38px; }
+  .mode-btn.active { background: var(--ink); color: var(--canvas); }
+</style>
+<script type="module" src="app.js?v=12"></script>
 </head>
 <body>
 
@@ -31,6 +36,12 @@
     <h2 class="display-md">01 / Check Text</h2>
     <div class="grid-2">
       <div class="form-stack">
+        <h3 class="title-md">Calibration</h3>
+        <div class="mode-row">
+          <button type="button" id="modeBroadBtn" class="mode-btn active">Broad (Topic)</button>
+          <button type="button" id="modeStrictBtn" class="mode-btn">Strict (Coverage)</button>
+        </div>
+
         <h3 class="title-md">Text to Check</h3>
         <textarea id="simpleDraft" spellcheck="false" placeholder="Paste the caption, question, email, or draft text here. Every sentence is checked against your anchors."></textarea>
         <div class="btn-row">
