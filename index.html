@@ -9,11 +9,32 @@
 <link href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@400&family=Cormorant+Garamond:wght@400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css" />
 <style>
-  .mode-row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
-  .mode-btn { padding: 10px 20px; font-size: 11px; min-height: 38px; }
-  .mode-btn.active { background: var(--ink); color: var(--canvas); }
+  .mode-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+  .mode-row .mode-btn {
+    background: transparent !important;
+    color: var(--muted) !important;
+    border: 1px solid var(--hairline-strong) !important;
+    padding: 10px 18px;
+    font-size: 11px;
+    min-height: 38px;
+    letter-spacing: 2px;
+  }
+  .mode-row .mode-btn.active,
+  .mode-row .mode-btn.active:active,
+  .mode-row .mode-btn.active:focus {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border-color: #ffffff !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .mode-row .mode-btn:active:not(.active) {
+    background: rgba(255,255,255,0.18) !important;
+    color: #ffffff !important;
+    transform: none !important;
+  }
 </style>
-<script type="module" src="app.js?v=12"></script>
+<script type="module" src="app.js?v=22"></script>
 </head>
 <body>
 
@@ -38,8 +59,9 @@
       <div class="form-stack">
         <h3 class="title-md">Calibration</h3>
         <div class="mode-row">
-          <button type="button" id="modeBroadBtn" class="mode-btn active">Broad (Topic)</button>
-          <button type="button" id="modeStrictBtn" class="mode-btn">Strict (Coverage)</button>
+          <button type="button" id="modeBroadBtn" class="mode-btn active" aria-pressed="true">Broad (Topic)</button>
+          <button type="button" id="modeStrictBtn" class="mode-btn" aria-pressed="false">Strict (Coverage)</button>
+          <span class="status" id="modeStatus"></span>
         </div>
 
         <h3 class="title-md">Text to Check</h3>
