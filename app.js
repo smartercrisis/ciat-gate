@@ -1,9 +1,8 @@
 // app.js — CIAT Gate browser edition
 // Local embeddings via Transformers.js (WASM). Anchors in localStorage.
-// PDF text extraction via pdf.js.
+// Simple mode checks text against ALL active anchors (no scope/topic needed).
 // Gate logic: G-1 -> G0 -> G1 -> G2-lite -> TK_GAUGE (optional) -> G3 ASK (optional).
 // Missing telemetry = SKIPPED or ESTIMATED, never blocks, never fakes a metric.
-// Real gate rejections (BLOCK, ANCHOR_VOID, OUT_OF_SCOPE, AUTH_FAILURE) still display.
 // No raw errors shown to the user.
 
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.0";
@@ -16,9 +15,9 @@ const STORAGE_ANCHORS = "ciat_gate_anchors_v1";
 const STORAGE_LOG = "ciat_gate_log_v1";
 
 const THRESHOLDS = {
-  g0SemanticMin: 0.45,
-  g1RetrievalMin: 0.50,
-  g2ClaimMin: 0.80,
+  g0SemanticMin: 0.40,
+  g1RetrievalMin: 0.45,
+  g2ClaimMin: 0.78,
   g2UnverifiedMax: 0.30
 };
 
@@ -105,20 +104,6 @@ function escapeHtml(s) {
   }[m]));
 }
 
-function populateScopes() {
-  const sel = document.getElementById("simpleScope");
-  if (!sel) return;
-  const current = sel.value;
-  const scopes = new Set(["general"]);
-  for (const a of anchors) {
-    for (const s of (a.scope || [])) scopes.add(s);
-  }
-  sel.innerHTML = Array.from(scopes).map(s =>
-    `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`
-  ).join("");
-  if (scopes.has(current)) sel.value = current;
-}
-
 function renderAnchors() {
   const tbody = document.getElementById("anchorTbody");
   if (!tbody) return;
@@ -127,8 +112,6 @@ function renderAnchors() {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td><span class="id-cell">${escapeHtml(a.id)}</span></td>
-      <td>${escapeHtml((a.scope || []).join(", "))}</td>
-      <td>${escapeHtml((a.allowed_fields || []).join(", "))}</td>
       <td><span class="pill-status">${escapeHtml(a.status || "ACTIVE")}</span></td>
       <td><pre>${escapeHtml(a.text || "")}</pre></td>
       <td><pre>${escapeHtml(a.values ? JSON.stringify(a.values, null, 2) : "")}</pre></td>
@@ -146,7 +129,6 @@ function renderAnchors() {
       setStatus("anchorStatus", `Removed ${id}.`, "ok");
     });
   });
-  populateScopes();
 }
 
 // ---------- Anchor Add/Update ----------
@@ -155,14 +137,13 @@ async function parseAnchorInput(raw) {
   try {
     payload = JSON.parse(raw);
   } catch {
-    const obj = { text: "", scope: [], values: {} };
+    const obj = { text: "", values: {} };
     const lines = raw.split(/\n+/);
     for (const line of lines) {
       const m = line.match(/^\s*([\w.-]+)\s*[:=]\s*(.+)\s*$/);
       if (!m) { obj.text += line + "\n"; continue; }
       const k = m[1], v = m[2].trim();
       if (k === "id") obj.id = v;
-      else if (k === "scope") obj.scope = v.split(",").map(s => s.trim());
       else if (k === "text") obj.text = v;
       else {
         let val = v;
@@ -186,7 +167,7 @@ async function saveAnchorFromInput() {
     const id = item.id || ("anchor_" + Date.now());
     const anchor = {
       id,
-      scope: item.scope || ["general"],
+      scope: ["*"],
       allowed_fields: item.allowed_fields || [],
       text: item.text || "",
       values: item.values || null,
@@ -229,8 +210,6 @@ async function uploadPdf() {
     text = text.replace(/\s+/g, " ").trim();
     if (!text) { setStatus("pdfStatus", "No text extracted from this PDF.", "err"); return; }
 
-    const scope = (document.getElementById("pdfScope").value || "general")
-      .split(",").map(s => s.trim()).filter(Boolean);
     const idPrefix = (document.getElementById("pdfPrefix").value
       || file.name.replace(/\.pdf$/i, "").replace(/[^\w.-]+/g, "_")) || "pdf";
 
@@ -251,7 +230,7 @@ async function uploadPdf() {
       const id = `${idPrefix}_p${i + 1}`;
       const anchor = {
         id,
-        scope,
+        scope: ["*"],
         allowed_fields: [],
         text: chunks[i],
         values: null,
@@ -292,7 +271,7 @@ async function importAnchors(file) {
       const id = item.id || ("anchor_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
       const anchor = {
         id,
-        scope: item.scope || ["general"],
+        scope: ["*"],
         allowed_fields: item.allowed_fields || [],
         text: item.text || "",
         values: item.values || null,
@@ -382,7 +361,16 @@ function askAgent(telemetry, tier = 2) {
 
 // ---------- Gate Logic ----------
 function splitClaims(text) {
-  return (text || "").split(/(?<=[.!?])\s+|\n+/).map(s => s.trim()).filter(s => s.length > 3);
+  return (text || "")
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map(s => s.trim())
+    .filter(s => s.length > 3)
+    .filter(s => !s.endsWith("?"));
+}
+
+function numbersIn(text) {
+  const m = (text || "").match(/\b\d+(?:\.\d+)?\b/g);
+  return m ? m.map(x => x) : [];
 }
 
 function makeLogRecord(verdict, checks, extra) {
@@ -442,14 +430,9 @@ async function evaluateRequest(body) {
       checks.g_minus_1 = "BLOCK";
       return finish("BLOCK", checks, { summary: "AUTH_FAILURE" });
     }
-    const roleScopes = identity.scope || [];
-    if (!Array.isArray(roleScopes) || roleScopes.length === 0) {
-      checks.g_minus_1 = "BLOCK";
-      return finish("BLOCK", checks, { summary: "AUTH_FAILURE: no scope" });
-    }
     checks.g_minus_1 = "PASS";
 
-    // G0: Trajectory (keyword + semantic)
+    // G0: keyword check
     const qtext = (query || "").toString().trim();
     const payloadText = typeof payload === "string" ? payload : JSON.stringify(payload || "");
     const lower = (qtext + " " + payloadText).toLowerCase();
@@ -461,7 +444,7 @@ async function evaluateRequest(body) {
     }
     checks.g0_keyword = "PASS";
 
-    // Embed the draft/payload text primarily. Fall back to query only if payload is empty.
+    // Embed the text being checked (payload), fallback to query
     const embedSource =
       (typeof payload === "string" && payload.trim())
         ? payload.trim()
@@ -475,15 +458,17 @@ async function evaluateRequest(body) {
 
     const qvec = await embed(embedSource);
 
-    // Only compare against active anchors that match the requested scope
-    const scopedAnchors = anchors.filter(a =>
-      a.status === "ACTIVE" &&
-      a.embedding &&
-      (!a.scope || a.scope.length === 0 || a.scope.some(s => roleScopes.includes(s)))
-    );
+    // Use ALL active anchors (no scope filtering)
+    const activeAnchors = anchors.filter(a => a.status === "ACTIVE" && a.embedding);
+
+    if (activeAnchors.length === 0) {
+      checks.g0_semantic = "BLOCK";
+      checks.g0_semantic_score = 0;
+      return finish("BLOCK", checks, { summary: "NO_ANCHORS: add an anchor first" });
+    }
 
     let bestScopeScore = 0;
-    for (const a of scopedAnchors) {
+    for (const a of activeAnchors) {
       const s = cosine(qvec, a.embedding);
       if (s > bestScopeScore) bestScopeScore = s;
     }
@@ -493,8 +478,8 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "OUT_OF_SCOPE" });
     }
 
-    // G1: Anchor Retrieval (semantic + scope)
-    const candidates = scopedAnchors
+    // G1: Anchor Retrieval
+    const candidates = activeAnchors
       .map(a => ({ a, score: cosine(qvec, a.embedding) }))
       .filter(x => x.score >= THRESHOLDS.g1RetrievalMin)
       .sort((x, y) => y.score - x.score)
@@ -506,7 +491,7 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "ACCESS_DENIED: no anchor" });
     }
 
-    // G1 field-level check (only for structured object payload)
+    // G1 field-level check (only structured object payload)
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       const allowedFields = new Set(candidates.flatMap(c => c.a.allowed_fields || []));
       if (allowedFields.size > 0) {
@@ -521,7 +506,7 @@ async function evaluateRequest(body) {
     }
     checks.g1_fields = "PASS";
 
-    // G2-lite: structured match (only for structured object payload)
+    // G2-lite structured match (only structured object payload)
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       let total = 0, unanchored = 0;
       for (const [k, v] of Object.entries(payload)) {
@@ -538,18 +523,33 @@ async function evaluateRequest(body) {
       }
     }
 
-    // G2-lite: claim tethering (semantic)
+    // G2-lite claim tethering (semantic + number check)
     const claims = splitClaims(typeof payload === "string" ? payload : (payload?.text || ""));
     if (claims.length > 0) {
       let unanchoredClaims = 0;
       for (const claim of claims) {
         const cvec = await embed(claim);
         let best = 0;
+        let bestAnchor = null;
         for (const cand of candidates) {
           const s = cosine(cvec, cand.a.embedding);
-          if (s > best) best = s;
+          if (s > best) { best = s; bestAnchor = cand.a; }
         }
-        if (best < THRESHOLDS.g2ClaimMin) unanchoredClaims++;
+
+        let ok = best >= THRESHOLDS.g2ClaimMin;
+
+        // If claim has numbers, require the matched anchor text to contain them
+        if (ok && bestAnchor) {
+          const claimNums = numbersIn(claim);
+          if (claimNums.length > 0) {
+            const anchorText = bestAnchor.text || "";
+            for (const n of claimNums) {
+              if (!anchorText.includes(n)) { ok = false; break; }
+            }
+          }
+        }
+
+        if (!ok) unanchoredClaims++;
       }
       const ratio = unanchoredClaims / claims.length;
       checks.g2_claim_ratio = Number(ratio.toFixed(3));
@@ -562,7 +562,7 @@ async function evaluateRequest(body) {
     }
     checks.g2_lite = "PASS";
 
-    // Optional: TK_GAUGE
+    // Optional TK_GAUGE
     const tk = tkGauge(telemetry, payloadText);
     checks.tk_gauge = tk.result;
     if (tk.result === "PASS" || tk.result === "BLOCK") {
@@ -582,7 +582,7 @@ async function evaluateRequest(body) {
       checks.tk_note = tk.note;
     }
 
-    // Optional: G3 ASK
+    // Optional G3 ASK
     const ask = askAgent(telemetry, tier || 2);
     checks.g3_ask = ask.result;
     if (ask.result === "PASS" || ask.result === "BLOCK") {
@@ -600,7 +600,7 @@ async function evaluateRequest(body) {
   } catch (e) {
     console.error(e);
     setStatus("gateStatus", "Could not evaluate this request. Check the fields and try again.", "err");
-    setStatus("simpleStatus", "Could not evaluate this text. Check the fields and try again.", "err");
+    setStatus("simpleStatus", "Could not evaluate this text. Try again.", "err");
   }
 }
 
@@ -616,19 +616,17 @@ async function runGate() {
 }
 
 async function runSimpleGate() {
-  const scope = (document.getElementById("simpleScope").value || "general").trim();
-  const query = (document.getElementById("simpleQuery").value || "").trim();
   const draft = (document.getElementById("simpleDraft").value || "").trim();
 
   if (!draft) {
-    setStatus("simpleStatus", "Paste the draft text to check.", "err");
+    setStatus("simpleStatus", "Paste the text to check.", "err");
     return;
   }
 
   const body = {
-    identity: { user_id: "ui_user", role: "editor", scope: [scope] },
+    identity: { user_id: "ui_user", role: "editor", scope: ["*"] },
     intent: "check_text",
-    query: query,
+    query: "",
     payload: draft,
     telemetry: {
       reasoning_tokens: null,
