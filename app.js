@@ -1,11 +1,7 @@
-// app.js — CIAT Gate browser edition (v22)
-// Calibration modes restored:
-//   BROAD  = topic match (semantic + 1-2 keywords)
-//   STRICT = full keyword coverage + number verification
-// Buttons fixed: explicit active class + aria-pressed + visible mode label.
-// Lazy-loads Transformers.js only on click. Auto re-embeds old anchors.
+// app.js — CIAT Gate browser edition (v23)
+// Broad mode 1-keyword floor raised 0.40 -> 0.50.
 
-const VERSION_TAG = "v22";
+const VERSION_TAG = "v23";
 const MODEL_ID = "Xenova/all-MiniLM-L6-v2";
 const EMBED_VERSION = "v2";
 const STORAGE_ANCHORS = "ciat_gate_anchors_v1";
@@ -15,7 +11,8 @@ const STORAGE_MODE = "ciat_gate_mode_v1";
 const THRESHOLDS = {
   g0SemanticMin: 0.30,
   g1RetrievalMin: 0.40,
-  semanticStrong: 0.72
+  semanticStrong: 0.72,
+  broadKeywordMin: 0.50
 };
 
 const BANNED_ACTIONS = [
@@ -58,7 +55,7 @@ let modelLoadingPromise = null;
 
 let anchors = loadAnchors();
 let logs = loadLogs();
-let matchMode = loadMode(); // "broad" | "strict"
+let matchMode = loadMode();
 let isBusy = false;
 
 // ---------- Storage ----------
@@ -573,7 +570,7 @@ function isGrounded(sim, cov, mode) {
   }
   // broad / topic mode
   if (sim >= THRESHOLDS.semanticStrong) return true;
-  if (sim >= 0.40 && cov.matched >= 1) return true;
+  if (sim >= THRESHOLDS.broadKeywordMin && cov.matched >= 1) return true;
   if (sim >= 0.20 && cov.matched >= 2) return true;
   return false;
 }
