@@ -1,18 +1,20 @@
-// app.js — CIAT Gate browser edition
-// Lazy-loads Transformers.js ONLY on click.
-// Strict coverage check: every meaningful word must be covered by the anchor.
-// Brand spacing normalized ("smarter crisis" == "smartercrisis").
-// Option 2: service/topic questions with only topic words (no unanchored extra words) ALLOW without a price anchor.
+// app.js — CIAT Gate browser edition (v12)
+// Calibration modes:
+//   BROAD  = topic match (semantic + 1-2 keywords), good for long text / questions
+//   STRICT = full keyword coverage + number verification, good for factual claims
+// Auto re-embeds old anchors (EMBED_VERSION bump).
+// Lazy-loads Transformers.js only on click.
 
 const MODEL_ID = "Xenova/all-MiniLM-L6-v2";
+const EMBED_VERSION = "v2";
 const STORAGE_ANCHORS = "ciat_gate_anchors_v1";
 const STORAGE_LOG = "ciat_gate_log_v1";
+const STORAGE_MODE = "ciat_gate_mode_v1";
 
 const THRESHOLDS = {
   g0SemanticMin: 0.30,
   g1RetrievalMin: 0.40,
-  semanticStrong: 0.72,
-  g2UnverifiedMax: 0.30
+  semanticStrong: 0.72
 };
 
 const BANNED_ACTIONS = [
@@ -32,10 +34,7 @@ const STOPWORDS = new Set([
   "product","products","use","used","using","get","make","know","tell","give",
   "want","need","ask","or","to","in","at","on","of","by","as","it","be","we",
   "us","our","your","my","his","her","its","they","them","their","he","she",
-  "you","me","if","so","no","yes","up","out","off","per","via","vs","amp",
-  "current","essential","important","necessary","mandatory","required","really",
-  "very","good","great","top","new","latest","recent","last","best","class",
-  "kind","type","sort","thing","things","some","something","anything"
+  "you","me","if","so","no","yes","up","out","off","per","via","vs","amp"
 ]);
 
 const BRAND_TOKENS = new Set(["smartercrisis", "smarter", "crisis"]);
@@ -58,6 +57,7 @@ let modelLoadingPromise = null;
 
 let anchors = loadAnchors();
 let logs = loadLogs();
+let matchMode = loadMode(); // "broad" | "strict"
 let isBusy = false;
 
 // ---------- Storage ----------
@@ -75,6 +75,13 @@ function loadLogs() {
 function saveLogs() {
   localStorage.setItem(STORAGE_LOG, JSON.stringify(logs));
 }
+function loadMode() {
+  const m = localStorage.getItem(STORAGE_MODE);
+  return m === "strict" ? "strict" : "broad";
+}
+function saveMode() {
+  localStorage.setItem(STORAGE_MODE, matchMode);
+}
 
 // ---------- Utils ----------
 function normalizeBrand(text) {
@@ -82,7 +89,6 @@ function normalizeBrand(text) {
 }
 
 function stripBrandForEmbedding(text) {
-  // Reduce brand-name bias in cosine similarity so "smarter crisis" alone doesn't inflate unrelated sentences
   return normalizeBrand(text)
     .replace(/\bsmartercrisis\b/gi, "thecompany")
     .trim();
@@ -93,6 +99,10 @@ async function sha256(text) {
   const buf = await crypto.subtle.digest("SHA-256", enc);
   const bytes = Array.from(new Uint8Array(buf));
   return "sha256:" + bytes.map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function anchorHash(text) {
+  return sha256(EMBED_VERSION + "|" + normalizeBrand(text || ""));
 }
 
 function cosine(a, b) {
@@ -145,10 +155,6 @@ function tokenCoverage(claimText, anchorText) {
   return { total: c.length, matched, unmatched, ratio: matched / c.length };
 }
 
-function keywordOverlap(claimText, anchorText) {
-  return tokenCoverage(claimText, anchorText).matched;
-}
-
 function extractNumbers(text) {
   const clean = String(text || "").replace(/\b\d+(?:[.,]\d+)?\s*%/g, " ");
   const m = clean.match(/\b\d+(?:[.,]\d+)?\b/g);
@@ -196,7 +202,7 @@ async function ensureAnchorEmbeddings() {
   let changed = false;
   for (const a of anchors) {
     const cleanText = normalizeBrand(a.text || a.id || "");
-    const hash = await sha256(cleanText);
+    const hash = await anchorHash(cleanText);
     if (!a.embedding || a.version_hash !== hash) {
       a.embedding = await embed(cleanText);
       a.version_hash = hash;
@@ -204,6 +210,7 @@ async function ensureAnchorEmbeddings() {
     }
   }
   if (changed) saveAnchors();
+  return changed;
 }
 
 // ---------- UI Helpers ----------
@@ -218,6 +225,13 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, m => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   }[m]));
+}
+
+function updateModeButtons() {
+  const broad = document.getElementById("modeBroadBtn");
+  const strict = document.getElementById("modeStrictBtn");
+  if (broad) broad.classList.toggle("active", matchMode === "broad");
+  if (strict) strict.classList.toggle("active", matchMode === "strict");
 }
 
 const ACTION_BUTTONS = ["runSimpleBtn", "runGateBtn", "saveAnchorBtn", "uploadPdfBtn"];
@@ -540,7 +554,19 @@ function splitClaims(text) {
     .filter(s => s.length > 3);
 }
 
-async function checkClaim(claim, activeAnchors) {
+function isGrounded(sim, cov, mode) {
+  if (mode === "strict") {
+    if (cov.total === 0) return sim >= THRESHOLDS.semanticStrong;
+    return cov.unmatched.length === 0;
+  }
+  // broad / topic mode
+  if (sim >= THRESHOLDS.semanticStrong) return true;
+  if (sim >= 0.40 && cov.matched >= 1) return true;
+  if (sim >= 0.20 && cov.matched >= 2) return true;
+  return false;
+}
+
+async function checkClaim(claim, activeAnchors, mode) {
   const cleanClaim = normalizeBrand(claim);
   const cvec = await embed(cleanClaim);
 
@@ -548,33 +574,37 @@ async function checkClaim(claim, activeAnchors) {
   for (const a of activeAnchors) {
     const s = cosine(cvec, a.embedding);
     const cov = tokenCoverage(cleanClaim, normalizeBrand(a.text || ""));
-    const score = s + cov.ratio * 0.5;
+    const grounded = isGrounded(s, cov, mode);
+    const score = grounded ? 2 + s + cov.ratio : s + cov.ratio * 0.5;
     if (!best || score > best.score) {
-      best = { a, sim: s, cov, score };
+      best = { a, sim: s, cov, grounded, score };
     }
   }
 
   if (!best) {
     return {
       claim, ok: false, score: 0, keyword_overlap: 0, keyword_coverage: 0,
-      unmatched: [], anchor: null, reason: "no anchors"
+      unmatched: [], anchor: null, reason: "no anchors", mode
     };
   }
 
   const sim = best.sim;
   const cov = best.cov;
-  let ok = false;
+  let ok = best.grounded;
   let reason = "";
 
-  if (cov.total === 0) {
-    ok = sim >= THRESHOLDS.semanticStrong;
-    reason = `no content keywords; semantic ${sim.toFixed(3)}`;
-  } else if (cov.unmatched.length === 0) {
-    ok = true;
-    reason = `all ${cov.total} keywords matched (${cov.matched}/${cov.total}), semantic ${sim.toFixed(3)}`;
+  if (mode === "strict") {
+    if (cov.total === 0) {
+      reason = `strict: no content keywords, semantic ${sim.toFixed(3)}`;
+    } else if (cov.unmatched.length === 0) {
+      reason = `strict: all ${cov.total} keywords matched, semantic ${sim.toFixed(3)}`;
+    } else {
+      reason = `strict: unmatched keywords: ${cov.unmatched.join(", ")}`;
+    }
   } else {
-    ok = false;
-    reason = `unmatched keywords: ${cov.unmatched.join(", ")} (semantic ${sim.toFixed(3)})`;
+    reason = ok
+      ? `broad: semantic ${sim.toFixed(3)}, keyword overlap ${cov.matched}`
+      : `broad: semantic ${sim.toFixed(3)}, keyword overlap ${cov.matched}`;
   }
 
   if (ok) {
@@ -601,7 +631,8 @@ async function checkClaim(claim, activeAnchors) {
     keyword_coverage: Number(cov.ratio.toFixed(2)),
     unmatched: cov.unmatched,
     anchor: best.a.id,
-    reason
+    reason,
+    mode
   };
 }
 
@@ -648,6 +679,7 @@ function finish(verdict, checks, extra = {}) {
   box.className = "verdict-box " + (verdict === "ALLOW" ? "allow" : "block");
   box.textContent = JSON.stringify({
     verdict,
+    mode: matchMode,
     summary: extra.summary || "",
     checks,
     details: extra.details || [],
@@ -671,6 +703,7 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "AUTH_FAILURE" });
     }
     checks.g_minus_1 = "PASS";
+    checks.match_mode = matchMode;
 
     const qtext = normalizeBrand((query || "").toString().trim());
     const payloadText = typeof payload === "string" ? payload : JSON.stringify(payload || "");
@@ -695,10 +728,16 @@ async function evaluateRequest(body) {
       return finish("BLOCK", checks, { summary: "Empty input" });
     }
 
+    // Ensure anchors are embedded with current EMBED_VERSION
     if (anchors.some(a => a.status === "ACTIVE" && !a.embedding)) {
+      setStatus("simpleStatus", "EMBEDDING ANCHORS...", "");
+      setStatus("gateStatus", "EMBEDDING ANCHORS...", "");
       await ensureAnchorEmbeddings();
       saveAnchors();
       renderAnchors();
+    } else {
+      const changed = await ensureAnchorEmbeddings();
+      if (changed) renderAnchors();
     }
 
     const qvec = await embed(embedSource);
@@ -712,13 +751,11 @@ async function evaluateRequest(body) {
 
     // G0 hybrid: semantic OR at least 1 keyword match
     let bestScore = 0;
-    let bestCov = { matched: 0 };
     let g0Pass = false;
     for (const a of activeAnchors) {
       const s = cosine(qvec, a.embedding);
       const cov = tokenCoverage(embedSource, normalizeBrand(a.text || ""));
       if (s > bestScore) bestScore = s;
-      if (cov.matched > bestCov.matched) bestCov = cov;
       if (s >= THRESHOLDS.g0SemanticMin || cov.matched >= 1) g0Pass = true;
     }
     checks.g0_semantic = g0Pass ? "PASS" : "BLOCK";
@@ -768,7 +805,7 @@ async function evaluateRequest(body) {
       }
       const ratio = total > 0 ? unanchored / total : 0;
       checks.g2_structured_ratio = Number(ratio.toFixed(3));
-      if (ratio > THRESHOLDS.g2UnverifiedMax) {
+      if (ratio > 0.30) {
         checks.g2_lite = "BLOCK";
         return finish("BLOCK", checks, { summary: "Structured value mismatch", anchors_used });
       }
@@ -780,7 +817,7 @@ async function evaluateRequest(body) {
 
     let unanchored = 0;
     for (const claim of claims) {
-      const res = await checkClaim(claim, activeAnchors);
+      const res = await checkClaim(claim, activeAnchors, matchMode);
       details.push(res);
       if (!res.ok) unanchored++;
     }
@@ -789,7 +826,7 @@ async function evaluateRequest(body) {
     checks.g2_claim_ratio = Number(ratio.toFixed(3));
     checks.g2_claims_total = claims.length;
     checks.g2_claims_unanchored = unanchored;
-    if (ratio > THRESHOLDS.g2UnverifiedMax) {
+    if (ratio > 0.30) {
       checks.g2_lite = "BLOCK";
       const firstFail = details.find(d => !d.ok);
       return finish("BLOCK", checks, {
@@ -871,6 +908,17 @@ async function runSimpleGate() {
 
 // ---------- Wire UI ----------
 document.addEventListener("DOMContentLoaded", async () => {
+  document.getElementById("modeBroadBtn")?.addEventListener("click", () => {
+    matchMode = "broad";
+    saveMode();
+    updateModeButtons();
+  });
+  document.getElementById("modeStrictBtn")?.addEventListener("click", () => {
+    matchMode = "strict";
+    saveMode();
+    updateModeButtons();
+  });
+
   document.getElementById("saveAnchorBtn")?.addEventListener("click", saveAnchorFromInput);
   document.getElementById("uploadPdfBtn")?.addEventListener("click", uploadPdf);
   document.getElementById("exportAnchorsBtn")?.addEventListener("click", exportAnchors);
@@ -881,6 +929,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("runGateBtn")?.addEventListener("click", runGate);
   document.getElementById("exportLogBtn")?.addEventListener("click", exportLogs);
 
+  updateModeButtons();
   renderAnchors();
   setStatus("simpleStatus", "READY", "ok");
   setStatus("anchorStatus", "READY", "ok");
