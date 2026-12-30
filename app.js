@@ -490,6 +490,7 @@ async function runGate() {
       const allowedFields = new Set(candidates.flatMap(c => c.a.allowed_fields || []));
       if (allowedFields.size > 0) {
         for (const k of Object.keys(payload)) {
+          if (k === "text") continue;
           if (!allowedFields.has(k)) {
             checks.g1_fields = "BLOCK";
             return finish("BLOCK", checks, { summary: `ACCESS_DENIED: field '${k}'`, anchors_used });
@@ -503,6 +504,7 @@ async function runGate() {
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       let total = 0, unanchored = 0;
       for (const [k, v] of Object.entries(payload)) {
+        if (k === "text") continue;
         total++;
         const match = candidates.some(c => c.a.values && c.a.values[k] === v);
         if (!match) unanchored++;
@@ -516,7 +518,7 @@ async function runGate() {
     }
 
     // G2-lite: claim tethering (semantic)
-    const claims = splitClaims(typeof payload === "string" ? payload : (payload?.text || qtext));
+    const claims = splitClaims(typeof payload === "string" ? payload : (payload?.text || ""));
     if (claims.length > 0) {
       let unanchoredClaims = 0;
       for (const claim of claims) {
