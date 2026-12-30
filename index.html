@@ -79,9 +79,42 @@ Plan B costs 49 USD per month.'></textarea>
     </div>
   </section>
 
-  <!-- 02 GATE TESTER -->
+  <!-- 02 SIMPLE MODE -->
   <section class="band">
-    <h2 class="display-md">02 / Test the Gate</h2>
+    <h2 class="display-md">02 / Check Text (Simple)</h2>
+    <p class="lead" style="font-size:14px;color:var(--muted);margin-bottom:24px;">
+      For brand consistency or checking a draft. No JSON needed. Add your brand rules or product facts as Anchors in section 01 first.
+    </p>
+
+    <div class="grid-2">
+      <div class="form-stack">
+        <h3 class="title-md">Scope</h3>
+        <select id="simpleScope" class="select-input">
+          <option value="general">general</option>
+        </select>
+
+        <h3 class="title-md">Topic / Question</h3>
+        <input id="simpleQuery" type="text" placeholder="e.g. Check this caption for pricing accuracy" />
+
+        <h3 class="title-md">Draft / Text to Check</h3>
+        <textarea id="simpleDraft" spellcheck="false" placeholder="Paste the caption, email, or draft text here. Each sentence is checked against your anchors."></textarea>
+
+        <div class="btn-row">
+          <button id="runSimpleBtn">Run Check</button>
+          <span class="status" id="simpleStatus"></span>
+        </div>
+      </div>
+
+      <div class="form-stack">
+        <h3 class="title-md">Verdict</h3>
+        <div id="verdictBox" class="verdict-box">No request run yet.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 ADVANCED JSON -->
+  <section class="band">
+    <h2 class="display-md">03 / Advanced (JSON Request)</h2>
     <div class="grid-2">
       <div class="form-stack">
         <h3 class="title-md">Gate Request (JSON)</h3>
@@ -89,7 +122,12 @@ Plan B costs 49 USD per month.'></textarea>
   "identity": { "user_id": "u1", "role": "agent", "scope": ["pricing"] },
   "intent": "draft_reply",
   "query": "What does Plan B cost?",
-  "payload": { "plan_name": "Plan B", "price_usd": 49, "sso_included": true },
+  "payload": {
+    "plan_name": "Plan B",
+    "price_usd": 49,
+    "sso_included": true,
+    "text": "Plan B costs 49 USD per month and includes SSO."
+  },
   "telemetry": {
     "reasoning_tokens": null,
     "visible_tokens": null,
@@ -105,11 +143,6 @@ Plan B costs 49 USD per month.'></textarea>
           <button class="secondary" id="exportLogBtn">Export gate-log.jsonl</button>
           <span class="status" id="gateStatus"></span>
         </div>
-      </div>
-
-      <div class="form-stack">
-        <h3 class="title-md">Verdict</h3>
-        <div id="verdictBox" class="verdict-box">No request run yet.</div>
       </div>
     </div>
   </section>
