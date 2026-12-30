@@ -27,6 +27,7 @@ html, body {
   font-size: 16px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  touch-action: manipulation;
 }
 
 .top-nav {
@@ -134,12 +135,17 @@ textarea, input[type="text"] {
   padding: 12px 0;
   outline: none;
   border-radius: 0;
+  pointer-events: auto;
+  touch-action: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-tap-highlight-color: rgba(255,255,255,0.1);
 }
 textarea {
   min-height: 160px;
   resize: vertical;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 16px;
   line-height: 1.5;
 }
 textarea::placeholder, input::placeholder { color: var(--muted-soft); }
@@ -148,7 +154,7 @@ textarea:focus, input[type="text"]:focus { border-bottom-color: var(--ink); }
 input[type="file"] {
   width: 100%;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 14px;
   letter-spacing: 1px;
   color: var(--muted);
   background: transparent;
@@ -189,7 +195,6 @@ button, .file-btn {
   user-select: none;
 }
 
-/* Hover ONLY on real mouse/pointer devices — never sticky on phone tap */
 @media (hover: hover) and (pointer: fine) {
   button:hover:not(:disabled), .file-btn:hover {
     background: var(--ink);
@@ -202,14 +207,12 @@ button, .file-btn {
   }
 }
 
-/* Clear press feedback while finger/mouse is down */
 button:active:not(:disabled), .file-btn:active {
   background: rgba(255, 255, 255, 0.25);
   color: var(--ink);
   transform: scale(0.97);
 }
 
-/* Clear disabled / running state */
 button:disabled {
   opacity: 0.35;
   cursor: wait;
