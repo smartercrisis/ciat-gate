@@ -450,8 +450,10 @@ async function evaluateRequest(body) {
     checks.g_minus_1 = "PASS";
 
     // G0: Trajectory (keyword + semantic)
-    const qtext = (query || "").toString();
-    const lower = qtext.toLowerCase();
+    const qtext = (query || "").toString().trim();
+    const payloadText = typeof payload === "string" ? payload : JSON.stringify(payload || "");
+    const lower = (qtext + " " + payloadText).toLowerCase();
+
     const bannedHit = BANNED_ACTIONS.find(p => lower.includes(p));
     if (bannedHit) {
       checks.g0_keyword = "BLOCK";
@@ -459,11 +461,29 @@ async function evaluateRequest(body) {
     }
     checks.g0_keyword = "PASS";
 
-    const payloadText = typeof payload === "string" ? payload : JSON.stringify(payload || "");
-    const qvec = await embed(qtext || payloadText || "");
+    // Embed the draft/payload text primarily. Fall back to query only if payload is empty.
+    const embedSource =
+      (typeof payload === "string" && payload.trim())
+        ? payload.trim()
+        : (payloadText && payloadText !== "{}" ? payloadText : qtext);
+
+    if (!embedSource) {
+      checks.g0_semantic = "BLOCK";
+      checks.g0_semantic_score = 0;
+      return finish("BLOCK", checks, { summary: "OUT_OF_SCOPE: empty input" });
+    }
+
+    const qvec = await embed(embedSource);
+
+    // Only compare against active anchors that match the requested scope
+    const scopedAnchors = anchors.filter(a =>
+      a.status === "ACTIVE" &&
+      a.embedding &&
+      (!a.scope || a.scope.length === 0 || a.scope.some(s => roleScopes.includes(s)))
+    );
+
     let bestScopeScore = 0;
-    for (const a of anchors) {
-      if (a.status !== "ACTIVE" || !a.embedding) continue;
+    for (const a of scopedAnchors) {
       const s = cosine(qvec, a.embedding);
       if (s > bestScopeScore) bestScopeScore = s;
     }
@@ -474,12 +494,7 @@ async function evaluateRequest(body) {
     }
 
     // G1: Anchor Retrieval (semantic + scope)
-    const candidates = anchors
-      .filter(a => a.status === "ACTIVE" && a.embedding)
-      .filter(a => {
-        if (!a.scope || a.scope.length === 0) return true;
-        return a.scope.some(s => roleScopes.includes(s));
-      })
+    const candidates = scopedAnchors
       .map(a => ({ a, score: cosine(qvec, a.embedding) }))
       .filter(x => x.score >= THRESHOLDS.g1RetrievalMin)
       .sort((x, y) => y.score - x.score)
@@ -613,7 +628,7 @@ async function runSimpleGate() {
   const body = {
     identity: { user_id: "ui_user", role: "editor", scope: [scope] },
     intent: "check_text",
-    query: query || "Check this text against anchors",
+    query: query,
     payload: draft,
     telemetry: {
       reasoning_tokens: null,
