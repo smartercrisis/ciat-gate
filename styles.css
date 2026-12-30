@@ -184,12 +184,13 @@ button, .file-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  transition: background 0.1s ease, color 0.1s ease, opacity 0.1s ease, transform 0.08s ease;
   -webkit-tap-highlight-color: transparent;
+  user-select: none;
 }
 
-/* Only invert on real mouse hover, not sticky mobile tap */
-@media (hover: hover) {
+/* Hover ONLY on real mouse/pointer devices — never sticky on phone tap */
+@media (hover: hover) and (pointer: fine) {
   button:hover:not(:disabled), .file-btn:hover {
     background: var(--ink);
     color: var(--canvas);
@@ -201,14 +202,14 @@ button, .file-btn {
   }
 }
 
-/* Clear tap/press feedback */
+/* Clear press feedback while finger/mouse is down */
 button:active:not(:disabled), .file-btn:active {
-  background: var(--ink);
-  color: var(--canvas);
-  transform: scale(0.98);
+  background: rgba(255, 255, 255, 0.25);
+  color: var(--ink);
+  transform: scale(0.97);
 }
 
-/* Clear loading/disabled state */
+/* Clear disabled / running state */
 button:disabled {
   opacity: 0.35;
   cursor: wait;
@@ -242,6 +243,7 @@ button.secondary, .file-btn.secondary {
   letter-spacing: 1.5px;
   text-transform: uppercase;
   color: var(--muted);
+  min-height: 16px;
 }
 .status.ok { color: var(--success); }
 .status.err { color: var(--warning); }
@@ -336,7 +338,6 @@ code {
   white-space: pre-wrap;
   word-break: break-word;
   min-height: 160px;
-  transition: border-color 0.2s ease, color 0.2s ease;
 }
 .verdict-box.allow {
   border-color: var(--success);
