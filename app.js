@@ -105,6 +105,20 @@ function escapeHtml(s) {
   }[m]));
 }
 
+function populateScopes() {
+  const sel = document.getElementById("simpleScope");
+  if (!sel) return;
+  const current = sel.value;
+  const scopes = new Set(["general"]);
+  for (const a of anchors) {
+    for (const s of (a.scope || [])) scopes.add(s);
+  }
+  sel.innerHTML = Array.from(scopes).map(s =>
+    `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`
+  ).join("");
+  if (scopes.has(current)) sel.value = current;
+}
+
 function renderAnchors() {
   const tbody = document.getElementById("anchorTbody");
   if (!tbody) return;
@@ -132,6 +146,7 @@ function renderAnchors() {
       setStatus("anchorStatus", `Removed ${id}.`, "ok");
     });
   });
+  populateScopes();
 }
 
 // ---------- Anchor Add/Update ----------
@@ -308,9 +323,6 @@ function exportLogs() {
 }
 
 // ---------- Optional Telemetry Checks ----------
-// Real telemetry -> real ratio + flags
-// Text only      -> ESTIMATED (size only, no fake ratio, no flags)
-// Nothing        -> SKIPPED (does not stop the process)
 function tkGauge(telemetry, payloadText) {
   if (telemetry && telemetry.reasoning_tokens != null && telemetry.visible_tokens != null) {
     const r = Number(telemetry.reasoning_tokens);
@@ -415,19 +427,12 @@ function finish(verdict, checks, extra = {}) {
   box.className = "verdict-box " + (verdict === "ALLOW" ? "allow" : "block");
   box.textContent = JSON.stringify({ verdict, checks, anchors_used: extra.anchors_used || [] }, null, 2);
   setStatus("gateStatus", verdict, verdict === "ALLOW" ? "ok" : "err");
+  setStatus("simpleStatus", verdict, verdict === "ALLOW" ? "ok" : "err");
 }
 
-async function runGate() {
+async function evaluateRequest(body) {
   const checks = {};
   let anchors_used = [];
-
-  let body;
-  try {
-    body = JSON.parse(document.getElementById("gateInput").value);
-  } catch {
-    setStatus("gateStatus", "Request is not valid JSON. Check the syntax.", "err");
-    return;
-  }
 
   try {
     const { identity, query, payload, telemetry, tier } = body || {};
@@ -454,7 +459,8 @@ async function runGate() {
     }
     checks.g0_keyword = "PASS";
 
-    const qvec = await embed(qtext || JSON.stringify(payload || ""));
+    const payloadText = typeof payload === "string" ? payload : JSON.stringify(payload || "");
+    const qvec = await embed(qtext || payloadText || "");
     let bestScopeScore = 0;
     for (const a of anchors) {
       if (a.status !== "ACTIVE" || !a.embedding) continue;
@@ -485,7 +491,7 @@ async function runGate() {
       return finish("BLOCK", checks, { summary: "ACCESS_DENIED: no anchor" });
     }
 
-    // G1 field-level check
+    // G1 field-level check (only for structured object payload)
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       const allowedFields = new Set(candidates.flatMap(c => c.a.allowed_fields || []));
       if (allowedFields.size > 0) {
@@ -500,7 +506,7 @@ async function runGate() {
     }
     checks.g1_fields = "PASS";
 
-    // G2-lite: structured match
+    // G2-lite: structured match (only for structured object payload)
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       let total = 0, unanchored = 0;
       for (const [k, v] of Object.entries(payload)) {
@@ -542,7 +548,6 @@ async function runGate() {
     checks.g2_lite = "PASS";
 
     // Optional: TK_GAUGE
-    const payloadText = typeof payload === "string" ? payload : JSON.stringify(payload || "");
     const tk = tkGauge(telemetry, payloadText);
     checks.tk_gauge = tk.result;
     if (tk.result === "PASS" || tk.result === "BLOCK") {
@@ -580,7 +585,46 @@ async function runGate() {
   } catch (e) {
     console.error(e);
     setStatus("gateStatus", "Could not evaluate this request. Check the fields and try again.", "err");
+    setStatus("simpleStatus", "Could not evaluate this text. Check the fields and try again.", "err");
   }
+}
+
+async function runGate() {
+  let body;
+  try {
+    body = JSON.parse(document.getElementById("gateInput").value);
+  } catch {
+    setStatus("gateStatus", "Request is not valid JSON. Check the syntax.", "err");
+    return;
+  }
+  await evaluateRequest(body);
+}
+
+async function runSimpleGate() {
+  const scope = (document.getElementById("simpleScope").value || "general").trim();
+  const query = (document.getElementById("simpleQuery").value || "").trim();
+  const draft = (document.getElementById("simpleDraft").value || "").trim();
+
+  if (!draft) {
+    setStatus("simpleStatus", "Paste the draft text to check.", "err");
+    return;
+  }
+
+  const body = {
+    identity: { user_id: "ui_user", role: "editor", scope: [scope] },
+    intent: "check_text",
+    query: query || "Check this text against anchors",
+    payload: draft,
+    telemetry: {
+      reasoning_tokens: null,
+      visible_tokens: null,
+      cost_usd: null,
+      pmax_by_position: []
+    }
+  };
+
+  setStatus("simpleStatus", "Running...", "");
+  await evaluateRequest(body);
 }
 
 // ---------- Wire UI ----------
@@ -591,6 +635,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("importAnchorsFile")?.addEventListener("change", async (e) => {
     if (e.target.files[0]) await importAnchors(e.target.files[0]);
   });
+  document.getElementById("runSimpleBtn")?.addEventListener("click", runSimpleGate);
   document.getElementById("runGateBtn")?.addEventListener("click", runGate);
   document.getElementById("exportLogBtn")?.addEventListener("click", exportLogs);
 
