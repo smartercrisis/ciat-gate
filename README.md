@@ -8,34 +8,51 @@ https://smartercrisis.github.io/ciat-gate/
 
 ## What it does
 
-Paste a gate request (JSON) and get a verdict: `ALLOW` or `BLOCK` with per-gate checks.
+Paste text to check it against your verified anchors. Every sentence is evaluated locally in your browser using local embeddings (`Xenova/all-MiniLM-L6-v2`) and keyword/number checks.
 
 Gate sequence:
-- **G-1 Identity & Scope** — requester must have a user_id, role, and non-empty scope.
-- **G0 Trajectory** — keyword blocklist (direct action commands) + local semantic similarity against active anchors.
-- **G1 Anchor Retrieval** — returns only anchors matching the requester's scope; enforces field-level access (`allowed_fields`).
-- **G2-lite Grounding** — structured value match against anchor `values` + claim-level semantic tethering against anchor text. If unverified ratio > 0.30 → `ANCHOR_VOID`.
-- **TK_GAUGE (optional)** — if the caller provides real `reasoning_tokens` and `visible_tokens`, computes `turn_rvr` and flags `AI_DEBT`, `BEAUTIFUL_LIE`, `COST_ATTACK`. If only text is provided, returns an honest `ESTIMATED` size estimate (no fake ratio, no flags). If nothing is provided, `SKIPPED` and the rest of the gate still runs.
-- **G3 ASK (optional)** — if the caller provides `pmax_by_position` (real logprobs), checks whether the distribution is wide (`STASIS_LOW_CONFIDENCE`) or focused. Otherwise `SKIPPED`.
+- **G-1 Identity & Scope** — requester identity/role check.
+- **G0 Trajectory** — banned-action keyword check and topic/semantic scope check.
+- **G1 Anchor Retrieval** — retrieves active anchors matching the input and enforces allowed fields for structured payloads.
+- **G2-lite Grounding** — checks claim tethering, keyword overlap, and exact number matches against anchors. More than 30% unverified sentences triggers `ANCHOR_VOID` (`BLOCK`).
+- **TK_GAUGE (optional)** — if real `reasoning_tokens` and `visible_tokens` are provided, computes `turn_rvr` and flags `AI_DEBT`, `BEAUTIFUL_LIE`, `COST_ATTACK`. If only text is provided, shows an `ESTIMATED` size only. If nothing is provided, `SKIPPED` and never blocks.
+- **G3 ASK (optional)** — if real `pmax_by_position` logprobs are provided, checks distribution confidence (`STASIS_LOW_CONFIDENCE` vs `FOCUSED`). Otherwise `SKIPPED`.
+
+## Calibration Modes
+
+- **Broad (Topic)** — topic-level matching for drafts, questions, and longer text. Allows topic matches with semantic + keyword overlap (1-keyword floor `0.50`, or 2 keywords down to `0.20`).
+- **Strict (Coverage)** — factual claim verification. Every meaningful word in the sentence must be covered by the anchor, and any number in the text must exist in the anchor.
+
+Mode is saved in the browser (`localStorage`).
 
 ## Anchors
 
-Stored in `localStorage` in your browser. Nothing is sent anywhere.
+Anchors persist in this browser's `localStorage` (nothing is sent to a server).
 
-You can:
-- Add or update anchors with **structured JSON** or **plain `key: value` text**.
-- Upload a **PDF** — text is extracted in the browser (pdf.js), chunked into ~700-char segments, each stored as an anchor.
-- **Export** `anchors.json`, **import** it later.
-- **Delete** anchors by ID.
+- Add/update via structured JSON or plain `key: value` text.
+- Upload a PDF — extracted in-browser via `pdf.js`, chunked (~700 chars) into anchors.
+- Export/import `anchors.json`.
+- Delete by ID.
 
-## Telemetry (optional)
+## Advanced JSON mode
 
-Add a `telemetry` block to the request only if you have real values from your LLM API receipt:
+Section 03 accepts a full gate request:
 
 ```json
-"telemetry": {
-  "reasoning_tokens": 312,
-  "visible_tokens": 28,
-  "cost_usd": 0.004,
-  "pmax_by_position": [0.94, 0.88, 0.72]
+{
+  "identity": { "user_id": "u1", "role": "agent", "scope": ["pricing"] },
+  "intent": "draft_reply",
+  "query": "What does Plan B cost?",
+  "payload": {
+    "plan_name": "Plan B",
+    "price_usd": 49,
+    "sso_included": true,
+    "text": "Plan B costs 49 USD per month and includes SSO."
+  },
+  "telemetry": {
+    "reasoning_tokens": null,
+    "visible_tokens": null,
+    "cost_usd": null,
+    "pmax_by_position": []
+  }
 }
